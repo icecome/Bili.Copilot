@@ -373,3 +373,15 @@ src/Desktop/BiliCopilot.UI/Assets/WheelScrollService.runtimeconfig.json
 # 本地 AI 记忆与构建产物（fork 维护用）
 .memsearch/
 src/_build/
+
+# Assets 下的随包二进制必须入库（上游用 x64/ arm64/ 规则会误伤，这里显式取消忽略）
+!/src/Desktop/BiliCopilot.UI/Assets/bbdown/
+!/src/Desktop/BiliCopilot.UI/Assets/visor/
+!/src/Desktop/BiliCopilot.UI/Assets/bbdown/x64/
+!/src/Desktop/BiliCopilot.UI/Assets/bbdown/arm64/
+!/src/Desktop/BiliCopilot.UI/Assets/visor/x64/
+!/src/Desktop/BiliCopilot.UI/Assets/visor/arm64/
+!/src/Desktop/BiliCopilot.UI/Assets/bbdown/x64/BBDown.exe
+!/src/Desktop/BiliCopilot.UI/Assets/bbdown/arm64/BBDown.exe
+!/src/Desktop/BiliCopilot.UI/Assets/visor/x64/BiliCopilot.Visor.exe
+!/src/Desktop/BiliCopilot.UI/Assets/visor/arm64/BiliCopilot.Visor.exe
