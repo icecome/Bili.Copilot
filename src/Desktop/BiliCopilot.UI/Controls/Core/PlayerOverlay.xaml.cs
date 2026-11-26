@@ -1,4 +1,4 @@
-﻿// Copyright (c) Bili Copilot. All rights reserved.
+// Copyright (c) Bili Copilot. All rights reserved.
 
 using BiliCopilot.UI.ViewModels.Items;
 using Microsoft.UI.Dispatching;
@@ -44,6 +44,23 @@ public sealed partial class PlayerOverlay : PlayerControlBase
             TipContainer.Visibility = Visibility.Collapsed;
 
         });
+    }
+
+    /// <summary>
+    /// 释放弹幕面板持有的 Win2D 渲染器与后台线程.
+    /// DesktopWindowXamlSource 托管的窗口在销毁时不一定触发子控件 Unloaded，
+    /// 这里由 PlayerViewModel 主动调用，避免渲染器泄漏。
+    /// </summary>
+    internal void CloseDanmakuPanel()
+    {
+        try
+        {
+            DanmakuPanel?.Close();
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Close danmaku panel failed: {ex.Message}");
+        }
     }
 
     internal static Visibility IsTopMostButtonVisible(bool isFullScreen, bool isAot)

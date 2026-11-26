@@ -1,4 +1,4 @@
-﻿// Copyright (c) Bili Copilot. All rights reserved.
+// Copyright (c) Bili Copilot. All rights reserved.
 
 using BiliCopilot.UI.Models.Constants;
 using BiliCopilot.UI.Toolkits;
@@ -20,6 +20,7 @@ namespace BiliCopilot.UI.Controls.Danmaku;
 public sealed partial class VideoDanmakuPanel : DanmakuControlBase
 {
     private int _lastProgress;
+    private bool _isDisposed;
     private DanmakuFrostMaster? _danmakuMaster;
     private DanmakuRenderer? _danmakuRenderer;
 
@@ -33,21 +34,44 @@ public sealed partial class VideoDanmakuPanel : DanmakuControlBase
             return;
         }
 
+        _isDisposed = false;
         ReloadRenderer();
         ResetDanmakuStyle();
     }
 
     private void ReloadRenderer()
     {
+        // 重新加载时必须重建渲染器：卸载阶段已经 Close/Dispose 掉旧实例，
+        // 旧代码只判断 null 不重建，会导致“关闭播放窗口再打开后弹幕消失”。
         var type = SettingsToolkit.ReadLocalSetting(Models.Constants.SettingNames.DanmakuRenderer, DanmakuRendererType.Win2D);
-        if (type == DanmakuRendererType.DirectX && _danmakuRenderer == null)
+        if (type == DanmakuRendererType.DirectX)
         {
-            _danmakuRenderer = new DanmakuRenderer(RootGrid, this.Get<ILogger<DanmakuRenderer>>());
+            if (_danmakuRenderer is null)
+            {
+                _danmakuRenderer = new DanmakuRenderer(RootGrid, this.Get<ILogger<DanmakuRenderer>>());
+            }
         }
-        else if (type == DanmakuRendererType.Win2D && _danmakuMaster == null)
+        else if (_danmakuMaster is null)
         {
             _danmakuMaster = new DanmakuFrostMaster(RootGrid);
         }
+    }
+
+    /// <summary>
+    /// 主动释放渲染器.
+    /// 播放窗口是 DesktopWindowXamlSource 托管的独立窗口，关闭时子控件不一定收到 Unloaded，
+    /// 旧代码因此泄漏了 15 个 Win2D 渲染器（历史日志 392 次创建 / 377 次关闭），
+    /// 每个都带一个后台线程和 CanvasControl，长时间使用会持续吃内存并最终卡死。
+    /// </summary>
+    public void Close()
+    {
+        if (_isDisposed)
+        {
+            return;
+        }
+
+        _isDisposed = true;
+        DisposeRenderers();
     }
 
     /// <inheritdoc/>
@@ -66,8 +90,40 @@ public sealed partial class VideoDanmakuPanel : DanmakuControlBase
             ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
         }
 
-        _danmakuMaster?.Close();
-        _danmakuRenderer?.Dispose();
+        Close();
+    }
+
+    private void DisposeRenderers()
+    {
+        // 渲染器内部持有 Win2D CanvasControl 与后台线程，
+        // 必须在 UI 线程同步释放，且释放后置空，避免下次加载复用已关闭的实例。
+        try
+        {
+            _danmakuMaster?.Close();
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Close danmaku master failed: {ex.Message}");
+        }
+        finally
+        {
+            _danmakuMaster = null;
+        }
+
+        try
+        {
+            _danmakuRenderer?.Dispose();
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Dispose danmaku renderer failed: {ex.Message}");
+        }
+        finally
+        {
+            _danmakuRenderer = null;
+        }
+
+        RootGrid?.Children.Clear();
     }
 
     /// <inheritdoc/>
@@ -104,7 +160,7 @@ public sealed partial class VideoDanmakuPanel : DanmakuControlBase
         // 延迟执行样式重置,避免在 Layout 期间触发重入
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
-            if (IsLoaded && ViewModel == newValue)
+            if (IsLoaded && !_isDisposed && ViewModel == newValue)
             {
                 ResetDanmakuStyle();
             }
@@ -118,35 +174,26 @@ public sealed partial class VideoDanmakuPanel : DanmakuControlBase
             // 在 UI 线程上异步执行渲染器切换,避免重入问题
             DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
             {
-                if (!IsLoaded || ViewModel is null)
+                if (!IsLoaded || _isDisposed || ViewModel is null)
                 {
                     return;
                 }
 
-                if (ViewModel.Renderer == DanmakuRendererType.DirectX && _danmakuMaster != null)
-                {
-                    _danmakuMaster.Close();
-                    _danmakuMaster = null;
-                    RootGrid.Children.Clear();
-                    ReloadRenderer();
-                    ResetDanmakuStyle();
-                    ViewModel.Redraw();
-                }
-                else if (ViewModel.Renderer == DanmakuRendererType.Win2D && _danmakuRenderer != null)
-                {
-                    _danmakuRenderer.Dispose();
-                    _danmakuRenderer = null;
-                    RootGrid.Children.Clear();
-                    ReloadRenderer();
-                    ResetDanmakuStyle();
-                    ViewModel.Redraw();
-                }
+                DisposeRenderers();
+                ReloadRenderer();
+                ResetDanmakuStyle();
+                ViewModel.Redraw();
             });
         }
     }
 
     private void OnRequestAddSingleDanmaku(object? sender, string e)
     {
+        if (_isDisposed)
+        {
+            return;
+        }
+
         var location = SettingsToolkit.ReadLocalSetting(Models.Constants.SettingNames.DanmakuLocation, DanmakuLocation.Scroll);
         var color = AppToolkit.HexToColor(SettingsToolkit.ReadLocalSetting(Models.Constants.SettingNames.DanmakuColor, Microsoft.UI.Colors.White.ToString()));
         var isStandardSize = SettingsToolkit.ReadLocalSetting(Models.Constants.SettingNames.IsDanmakuStandardSize, true);
@@ -167,7 +214,12 @@ public sealed partial class VideoDanmakuPanel : DanmakuControlBase
 
     private void OnRequestClearDanmaku(object? sender, EventArgs e)
     {
-        if (ViewModel.IsShowDanmaku)
+        if (_isDisposed)
+        {
+            return;
+        }
+
+        if (ViewModel is not null && ViewModel.IsShowDanmaku)
         {
             _lastProgress = 0;
         }
@@ -177,10 +229,20 @@ public sealed partial class VideoDanmakuPanel : DanmakuControlBase
     }
 
     private void OnRequestResetStyle(object? sender, EventArgs e)
-        => ResetDanmakuStyle();
+    {
+        if (!_isDisposed)
+        {
+            ResetDanmakuStyle();
+        }
+    }
 
     private void OnExtraSpeedChanged(object? sender, EventArgs e)
-        => ResetSpeed();
+    {
+        if (!_isDisposed)
+        {
+            ResetSpeed();
+        }
+    }
 
     private void OnProgressChanged(object? sender, int e)
     {
@@ -190,22 +252,37 @@ public sealed partial class VideoDanmakuPanel : DanmakuControlBase
 
     private void OnResumeDanmaku(object? sender, EventArgs e)
     {
+        if (_isDisposed)
+        {
+            return;
+        }
+
         _danmakuRenderer?.Resume();
         _danmakuMaster?.Resume();
     }
 
     private void OnPauseDanmaku(object? sender, EventArgs e)
     {
+        if (_isDisposed)
+        {
+            return;
+        }
+
         _danmakuRenderer?.Pause();
         _danmakuMaster?.Pause();
     }
 
     private void OnRedrawDanmaku(object? sender, EventArgs e)
-        => Redraw();
+    {
+        if (!_isDisposed)
+        {
+            Redraw();
+        }
+    }
 
     private void ResetDanmakuStyle()
     {
-        if (ViewModel is null)
+        if (_isDisposed || ViewModel is null)
         {
             return;
         }
@@ -216,28 +293,38 @@ public sealed partial class VideoDanmakuPanel : DanmakuControlBase
             _danmakuMaster?.Pause();
         }
 
+        // Danmaku.Core 的 Win2D 渲染器对越界参数非常敏感：
+        // 滚动区域比例 <= 0、字号缩放 <= 0、速度 <= 0 都会在 RenderDanmakuItem 里抛
+        // “Value does not fall within the expected range.”（历史日志里一天刷了 7000+ 条）。
+        // 这里统一做钳制，避免用户把滑块拉到边界后弹幕整条消失。
+        var area = Math.Clamp(ViewModel.DanmakuArea, 0.05d, 1d);
+        var fontSize = Math.Clamp(ViewModel.DanmakuFontSize, 0.5d, 2.5d);
+        var opacity = Math.Clamp(ViewModel.DanmakuOpacity, 0d, 1d);
+        var outline = Math.Clamp(ViewModel.OutlineSize, 0d, 10d);
+        var fontFamily = string.IsNullOrWhiteSpace(ViewModel.DanmakuFontFamily) ? "Segoe UI" : ViewModel.DanmakuFontFamily;
+
         if (_danmakuMaster != null)
         {
             _danmakuMaster.SetRollingDensity(-1);
-            _danmakuMaster.SetOpacity(ViewModel.DanmakuOpacity);
+            _danmakuMaster.SetOpacity(opacity);
             _danmakuMaster.SetBorderColor(Colors.Gray);
-            _danmakuMaster.SetRollingAreaRatio(Convert.ToInt32(ViewModel.DanmakuArea * 10));
-            _danmakuMaster.SetDanmakuFontSizeOffset(ViewModel.DanmakuFontSize);
-            _danmakuMaster.SetFontFamilyName(ViewModel.DanmakuFontFamily);
+            _danmakuMaster.SetRollingAreaRatio(Math.Max(1, Convert.ToInt32(area * 10)));
+            _danmakuMaster.SetDanmakuFontSizeOffset(fontSize);
+            _danmakuMaster.SetFontFamilyName(fontFamily);
             _danmakuMaster.SetIsTextBold(ViewModel.IsDanmakuBold);
             _danmakuMaster.SetDanmakuEnabledType(ViewModel.IsRollingEnabled, ViewModel.IsTopEnabled, ViewModel.IsBottomEnabled);
-            _danmakuMaster.SetOutlineSize(ViewModel.OutlineSize);
+            _danmakuMaster.SetOutlineSize(outline);
         }
 
         if (_danmakuRenderer != null)
         {
             var config = DanmakuConfiguration.CreateDefault();
-            config.TextOpacity = ViewModel.DanmakuOpacity;
-            config.FontSizeScale = ViewModel.DanmakuFontSize;
-            config.RollingAreaRatio = (float)ViewModel.DanmakuArea;
-            config.FontFamilyName = ViewModel.DanmakuFontFamily ?? "Segoe UI";
+            config.TextOpacity = opacity;
+            config.FontSizeScale = fontSize;
+            config.RollingAreaRatio = (float)area;
+            config.FontFamilyName = fontFamily;
             config.IsTextBold = ViewModel.IsDanmakuBold;
-            config.OutlineSize = ViewModel.OutlineSize;
+            config.OutlineSize = outline;
 
             _danmakuRenderer.SetDanmakuEnabledType(ViewModel.IsRollingEnabled, ViewModel.IsTopEnabled, ViewModel.IsBottomEnabled);
             _danmakuRenderer.UpdateConfiguration(config);
@@ -248,56 +335,91 @@ public sealed partial class VideoDanmakuPanel : DanmakuControlBase
 
     private void ResetSpeed()
     {
-        var finalSpeed = ViewModel.DanmakuSpeed * 5 * ViewModel.ExtraSpeed;
+        if (_isDisposed || ViewModel is null)
+        {
+            return;
+        }
+
+        var speed = Math.Clamp(ViewModel.DanmakuSpeed, 0.1d, 2d);
+        var extra = ViewModel.ExtraSpeed <= 0 ? 1d : ViewModel.ExtraSpeed;
+        var finalSpeed = Math.Clamp(speed * 5 * extra, 0.1d, 30d);
         _danmakuMaster?.SetRollingSpeed(finalSpeed);
         _danmakuRenderer?.UpdateConfiguration(new DanmakuConfiguration { RollingSpeedBase = (float)finalSpeed });
     }
 
     private async void Redraw()
     {
-        if (!IsLoaded || ViewModel is null)
+        if (!IsLoaded || _isDisposed || ViewModel is null)
         {
             return;
         }
 
-        if (_danmakuRenderer == null || _danmakuMaster == null)
+        try
         {
-            await Task.Delay(500);
-        }
+            // 旧代码在任一渲染器为空时固定等待 500ms，切源/切集时会被放大成明显的卡顿。
+            // 这里改为：真的还没有任何渲染器时才等待，并且等到后就绪立即继续。
+            if (_danmakuRenderer is null && _danmakuMaster is null)
+            {
+                await Task.Delay(300);
+                if (!IsLoaded || _isDisposed)
+                {
+                    return;
+                }
+            }
 
-        // 确保在 UI 线程空闲时执行弹幕绘制
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, async () =>
-        {
-            if (!IsLoaded || ViewModel is null)
+            var danmakus = ViewModel?.GetCachedDanmakus();
+            if (danmakus is null)
             {
                 return;
             }
 
-            if (ViewModel.GetCachedDanmakus().Count > 0)
+            // 确保在 UI 线程空闲时执行弹幕绘制
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
             {
-                _danmakuMaster?.SetDanmakuList(BilibiliDanmakuParser.GetDanmakuList(ViewModel.GetCachedDanmakus(), true));
-                _danmakuRenderer?.SetDanmakuList(BilibiliDanmakuParser.GetDanmakuList(ViewModel.GetCachedDanmakus(), true));
-            }
+                if (!IsLoaded || _isDisposed || ViewModel is null)
+                {
+                    return;
+                }
 
-            UpdateDanmakuTime(_lastProgress);
-            ResetDanmakuStyle();
+                try
+                {
+                    if (danmakus.Count > 0)
+                    {
+                        var list = BilibiliDanmakuParser.GetDanmakuList(danmakus, true);
+                        _danmakuMaster?.SetDanmakuList(list);
+                        _danmakuRenderer?.SetDanmakuList(list);
+                    }
 
-            if (!ViewModel.IsPaused)
-            {
-                _danmakuRenderer?.Resume();
-                _danmakuMaster?.Resume();
-            }
-        });
+                    UpdateDanmakuTime(_lastProgress);
+                    ResetDanmakuStyle();
+
+                    if (!ViewModel.IsPaused)
+                    {
+                        _danmakuRenderer?.Resume();
+                        _danmakuMaster?.Resume();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"Redraw danmaku failed: {ex.Message}");
+                }
+            });
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Redraw scheduling failed: {ex.Message}");
+        }
     }
 
     private void UpdateDanmakuTime(double pos)
     {
-        if (pos < 0 || double.IsNaN(pos))
+        if (_isDisposed || pos < 0 || double.IsNaN(pos))
         {
             return;
         }
 
-        _danmakuRenderer?.UpdateTime(Convert.ToUInt32(pos * 1000));
-        _danmakuMaster?.UpdateTime(Convert.ToUInt32(pos * 1000));
+        var ms = Convert.ToUInt32(Math.Max(0, pos) * 1000);
+        _danmakuRenderer?.UpdateTime(ms);
+        _danmakuMaster?.UpdateTime(ms);
     }
 }

@@ -1,4 +1,4 @@
-﻿// Copyright (c) Bili Copilot. All rights reserved.
+// Copyright (c) Bili Copilot. All rights reserved.
 
 using BiliCopilot.UI.Forms;
 using BiliCopilot.UI.Models;
@@ -7,6 +7,7 @@ using BiliCopilot.UI.Resolvers;
 using BiliCopilot.UI.ViewModels.Items;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Microsoft.UI.Dispatching;
+using Microsoft.UI.Input;
 using Richasy.MpvKernel.Core;
 using Richasy.MpvKernel.Core.Models;
 using Richasy.MpvKernel.Player;
@@ -42,6 +43,10 @@ public sealed partial class PlayerViewModel
     private bool _isTlsFailed;
     private double _prevPosition;
     private bool _isBroken;
+    private bool _isDisposed;
+    private bool _inputHandlersAttached;
+    private InputPointerSource? _pointerSource;
+    private InputKeyboardSource? _keyboardSource;
 
     public event EventHandler<string> WarningOccurred;
     public event EventHandler ChapterInitialized;

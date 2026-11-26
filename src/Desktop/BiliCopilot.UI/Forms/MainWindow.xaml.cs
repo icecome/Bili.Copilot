@@ -1,4 +1,4 @@
-﻿// Copyright (c) Bili Copilot. All rights reserved.
+// Copyright (c) Bili Copilot. All rights reserved.
 
 using BiliCopilot.UI.Models.Constants;
 using BiliCopilot.UI.Toolkits;
@@ -33,7 +33,10 @@ public sealed partial class MainWindow : WindowBase, ITipWindow
         SetTitleBar(RootLayout.GetMainTitleBar());
         Title = ResourceToolkit.GetLocalizedString(StringNames.AppName);
         this.SetIcon("Assets/logo.ico");
-        AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
+
+        // Windows 10 上 AppWindowTitleBar 只支持部分自定义，直接设置 Tall 会在部分版本抛异常，
+        // 表现为启动即崩溃。统一走兼容层判断。
+        WindowsCompatibility.TrySetTallTitleBar(AppWindow.TitleBar);
         MinWidth = WindowMinWidth;
         MinHeight = WindowMinHeight;
         this.Get<AppViewModel>().Windows.Add(this);
@@ -88,37 +91,50 @@ public sealed partial class MainWindow : WindowBase, ITipWindow
 
     private async void OnClosed(object sender, WindowEventArgs e)
     {
-        var appVM = this.Get<AppViewModel>();
-        var windows = appVM.Windows;
-        var hasPlayer = appVM.Players.Count > 0;
-        if (hasPlayer)
+        // async void 里任何未捕获异常都会直接终止进程，
+        // 且这里最终会走 Environment.Exit，异常会让清理流程半途中断，
+        // 用户侧表现为“关窗口时闪退”。全部包进 try/finally。
+        try
         {
-            e.Handled = true;
-            appVM.HideAllWindowsCommand.Execute(default);
-            return;
-        }
-
-        appVM.IsClosed = true;
-        RootLayout.ViewModel.Back();
-        foreach (var item in windows)
-        {
-            if (item is not MainWindow)
+            var appVM = this.Get<AppViewModel>();
+            var windows = appVM.Windows;
+            var hasPlayer = appVM.Players.Count > 0;
+            if (hasPlayer)
             {
-                item.Close();
+                e.Handled = true;
+                appVM.HideAllWindowsCommand.Execute(default);
+                return;
             }
-        }
 
-        foreach (var player in appVM.Players)
+            appVM.IsClosed = true;
+            RootLayout.ViewModel.Back();
+            foreach (var item in windows)
+            {
+                if (item is not MainWindow)
+                {
+                    item.Close();
+                }
+            }
+
+            foreach (var player in appVM.Players.ToArray())
+            {
+                player.Close();
+            }
+
+            appVM.Windows.Remove(this);
+            await this.Get<SettingsPageViewModel>().CheckSaveServicesAsync();
+            UnregisterEventHandlers();
+            SaveCurrentWindowStats();
+        }
+        catch (Exception ex)
         {
-            player.Close();
+            this.Get<ILogger<App>>().LogError(ex, "Shutdown sequence failed.");
         }
-
-        appVM.Windows.Remove(this);
-        await this.Get<SettingsPageViewModel>().CheckSaveServicesAsync();
-        UnregisterEventHandlers();
-        SaveCurrentWindowStats();
-        App.Current?.Exit();
-        Environment.Exit(0);
+        finally
+        {
+            App.Current?.Exit();
+            Environment.Exit(0);
+        }
     }
 
     private void OnWindowKeyUp(InputKeyboardSource sender, KeyEventArgs args)
@@ -229,8 +245,42 @@ public sealed partial class MainWindow : WindowBase, ITipWindow
 
     private void OnRootLayoutLoaded(object sender, RoutedEventArgs e)
     {
-        var keyboardSource = InputKeyboardSource.GetForIsland(RootLayout.XamlRoot?.ContentIsland);
-        keyboardSource.KeyUp += OnWindowKeyUp;
+        // ContentIsland 在部分环境（Windows 10 / 首帧布局未完成）为 null，
+        // 旧代码直接解引用会抛 NullReferenceException 导致启动崩溃。
+        var contentIsland = RootLayout.XamlRoot?.ContentIsland;
+        if (contentIsland is null)
+        {
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                var island = RootLayout.XamlRoot?.ContentIsland;
+                if (island is not null)
+                {
+                    AttachKeyboardSource(island);
+                }
+            });
+            return;
+        }
+
+        AttachKeyboardSource(contentIsland);
+    }
+
+    private void AttachKeyboardSource(Microsoft.UI.Content.ContentIsland contentIsland)
+    {
+        try
+        {
+            var keyboardSource = InputKeyboardSource.GetForIsland(contentIsland);
+            if (keyboardSource is null)
+            {
+                return;
+            }
+
+            keyboardSource.KeyUp -= OnWindowKeyUp;
+            keyboardSource.KeyUp += OnWindowKeyUp;
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Attach keyboard source failed: {ex.Message}");
+        }
     }
 
     private bool IsCursorInWindow()

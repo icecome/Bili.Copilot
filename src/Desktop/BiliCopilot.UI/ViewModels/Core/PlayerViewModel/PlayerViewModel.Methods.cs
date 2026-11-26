@@ -1,4 +1,4 @@
-﻿// Copyright (c) Bili Copilot. All rights reserved.
+// Copyright (c) Bili Copilot. All rights reserved.
 
 using BiliCopilot.UI.Forms;
 using BiliCopilot.UI.Models;
@@ -93,45 +93,7 @@ public sealed partial class PlayerViewModel
             Client.CacheStateChanged += OnClientCacheStateChanged;
             SetSubtitleDelaySecondsCommand.Execute(SubtitleDelaySeconds);
 
-            if (decodeType == PreferDecodeType.Auto)
-            {
-                await Client.SetVideoOutputAsync(VideoOutputType.GpuNext);
-                await Client.SetGpuApiAsync(GpuApiType.D3D11);
-                await Client.SetGpuContextAsync(GpuContextType.Auto);
-                await Client.SetHardwareDecodeAsync(HardwareDecodeType.Auto);
-            }
-            else if (decodeType == PreferDecodeType.D3D11)
-            {
-                await Client.SetVideoOutputAsync(VideoOutputType.GpuNext);
-                await Client.SetGpuApiAsync(GpuApiType.D3D11);
-                await Client.SetGpuContextAsync(GpuContextType.D3D11);
-                await Client.SetHardwareDecodeAsync(HardwareDecodeType.D3D11va);
-            }
-            else if (decodeType == PreferDecodeType.D3D12)
-            {
-                await Client.SetVideoOutputAsync(VideoOutputType.GpuNext);
-                await Client.SetGpuApiAsync(GpuApiType.D3D11);
-                await Client.SetGpuContextAsync(GpuContextType.D3D11);
-                await Client.SetHardwareDecodeAsync(HardwareDecodeType.D3D12vaCopy);
-            }
-            else if (decodeType == PreferDecodeType.NVDEC)
-            {
-                await Client.SetVideoOutputAsync(VideoOutputType.GpuNext);
-                await Client.SetGpuApiAsync(GpuApiType.D3D11);
-                await Client.SetGpuContextAsync(GpuContextType.D3D11);
-                await Client.SetHardwareDecodeAsync(HardwareDecodeType.Nvdec);
-            }
-            else if (decodeType == PreferDecodeType.Vulkan)
-            {
-                await Client.SetVideoOutputAsync(VideoOutputType.GpuNext);
-                await Client.SetGpuApiAsync(GpuApiType.Vulkan);
-                await Client.SetGpuContextAsync(GpuContextType.WindowsVulkan);
-                await Client.SetHardwareDecodeAsync(HardwareDecodeType.Vulkan);
-            }
-            else if (decodeType == PreferDecodeType.Software)
-            {
-                await Client.SetHardwareDecodeAsync(HardwareDecodeType.None);
-            }
+            await ApplyDecodeOptionsAsync(decodeType);
 
             await Client.SetMuteAsync(IsMute);
 
@@ -306,25 +268,51 @@ public sealed partial class PlayerViewModel
 
     private async void OnClientErrorOccurred(object? sender, MpvError e)
     {
+        // 这是 async void 事件处理，任何未捕获异常都会直接终结进程。
+        // 旧代码在 Player 尚未创建（例如 Client 创建后、Player 初始化前报错）时会 NRE，
+        // 表现为“开始播放就闪退”，这里全部加保护。
+        if (_isDisposed)
+        {
+            return;
+        }
+
         if (e == MpvError.TlsError)
         {
             if (!_isTlsFailed)
             {
                 _isTlsFailed = true;
-                return;
             }
 
             return;
         }
-        else if (Player.Duration < 1 && !_isBroken)
+
+        if (Player is null)
+        {
+            return;
+        }
+
+        if (Player.Duration < 1 && !_isBroken)
         {
             _isBroken = true;
-            await Player.ReplayAsync();
+            try
+            {
+                await Player.ReplayAsync();
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Replay after mpv error failed.");
+            }
+
             return;
         }
 
         queue.TryEnqueue(() =>
         {
+            if (_isDisposed || Player is null)
+            {
+                return;
+            }
+
             var errorContent = e switch
             {
                 MpvError.Nomem => ResourceToolkit.GetLocalizedString(StringNames.MpvErrorNoMemory),
@@ -349,6 +337,88 @@ public sealed partial class PlayerViewModel
 
             CheckBlackBackgroundVisible();
         });
+    }
+
+    /// <summary>
+    /// 应用解码配置，并对 Windows 10 做降级.
+    /// Windows 10 上 gpu-next / d3d12va / vulkan 组合在部分老驱动上会直接让渲染线程崩溃，
+    /// 表现为“播放几秒卡死，然后进程退出”，这里按系统版本做保守选择。
+    /// </summary>
+    private async Task ApplyDecodeOptionsAsync(PreferDecodeType decodeType)
+    {
+        if (Client is null)
+        {
+            return;
+        }
+
+        // Windows 10：d3d12va 与 windows-vulkan 在旧驱动上极不稳定，强制回落到 d3d11va。
+        if (!WindowsCompatibility.IsWindows11OrGreater)
+        {
+            if (decodeType is PreferDecodeType.Auto or PreferDecodeType.D3D12 or PreferDecodeType.Vulkan or PreferDecodeType.NVDEC)
+            {
+                logger.LogInformation(
+                    "Windows 10 detected (build {Build}), fallback decode to D3D11VA. Requested: {Decode}.",
+                    WindowsCompatibility.BuildNumber,
+                    decodeType);
+                decodeType = PreferDecodeType.D3D11;
+            }
+        }
+
+        try
+        {
+            switch (decodeType)
+            {
+                case PreferDecodeType.Auto:
+                    await Client.SetVideoOutputAsync(VideoOutputType.GpuNext);
+                    await Client.SetGpuApiAsync(GpuApiType.D3D11);
+                    await Client.SetGpuContextAsync(GpuContextType.Auto);
+                    await Client.SetHardwareDecodeAsync(HardwareDecodeType.Auto);
+                    break;
+                case PreferDecodeType.D3D11:
+                    await Client.SetVideoOutputAsync(VideoOutputType.GpuNext);
+                    await Client.SetGpuApiAsync(GpuApiType.D3D11);
+                    await Client.SetGpuContextAsync(GpuContextType.D3D11);
+                    await Client.SetHardwareDecodeAsync(HardwareDecodeType.D3D11va);
+                    break;
+                case PreferDecodeType.D3D12:
+                    await Client.SetVideoOutputAsync(VideoOutputType.GpuNext);
+                    await Client.SetGpuApiAsync(GpuApiType.D3D11);
+                    await Client.SetGpuContextAsync(GpuContextType.D3D11);
+                    await Client.SetHardwareDecodeAsync(HardwareDecodeType.D3D12vaCopy);
+                    break;
+                case PreferDecodeType.NVDEC:
+                    await Client.SetVideoOutputAsync(VideoOutputType.GpuNext);
+                    await Client.SetGpuApiAsync(GpuApiType.D3D11);
+                    await Client.SetGpuContextAsync(GpuContextType.D3D11);
+                    await Client.SetHardwareDecodeAsync(HardwareDecodeType.Nvdec);
+                    break;
+                case PreferDecodeType.Vulkan:
+                    await Client.SetVideoOutputAsync(VideoOutputType.GpuNext);
+                    await Client.SetGpuApiAsync(GpuApiType.Vulkan);
+                    await Client.SetGpuContextAsync(GpuContextType.WindowsVulkan);
+                    await Client.SetHardwareDecodeAsync(HardwareDecodeType.Vulkan);
+                    break;
+                case PreferDecodeType.Software:
+                    await Client.SetHardwareDecodeAsync(HardwareDecodeType.None);
+                    break;
+                case PreferDecodeType.Custom:
+                default:
+                    break;
+            }
+        }
+        catch (Exception ex)
+        {
+            // 解码配置失败不能让整个播放流程中断：回落到软件解码保证能播。
+            logger.LogWarning(ex, "Apply decode options failed, fallback to software decode.");
+            try
+            {
+                await Client.SetHardwareDecodeAsync(HardwareDecodeType.None);
+            }
+            catch (Exception inner)
+            {
+                logger.LogError(inner, "Fallback to software decode failed.");
+            }
+        }
     }
 
     private async Task ResetPlayerPresenterModeAsync()
@@ -441,26 +511,55 @@ public sealed partial class PlayerViewModel
 
     private async void OnWindowDestroying(AppWindow sender, object args)
     {
-        var appVM = this.Get<AppViewModel>();
-        var hideMainWindowOnPlay = SettingsToolkit.ReadLocalSetting(SettingNames.HideMainWindowOnPlay, true);
-        if (hideMainWindowOnPlay && !UseIntegrationOperation)
+        // 同样是 async void：关闭播放窗口时若这里抛异常，进程会直接消失，
+        // 而用户感知就是“点关闭/播完自动退出”。
+        try
         {
-            ShowMainWindow();
-        }
-        else if (appVM.Players.Count <= 1 && !appVM.IsMainWindowVisible() && !appVM.IsClosed && !(hideMainWindowOnPlay && UseIntegrationOperation))
-        {
-            ShowMainWindow();
-        }
+            var appVM = this.Get<AppViewModel>();
+            var hideMainWindowOnPlay = SettingsToolkit.ReadLocalSetting(SettingNames.HideMainWindowOnPlay, true);
+            if (hideMainWindowOnPlay && !UseIntegrationOperation)
+            {
+                ShowMainWindow();
+            }
+            else if (appVM.Players.Count <= 1 && !appVM.IsMainWindowVisible() && !appVM.IsClosed && !(hideMainWindowOnPlay && UseIntegrationOperation))
+            {
+                ShowMainWindow();
+            }
 
-        await DisposeAsync();
-        if (UseIntegrationOperation)
+            await DisposeAsync();
+            if (UseIntegrationOperation)
+            {
+                var mainWnd = this.Get<Core.AppViewModel>().Windows.Find(p => p is MainWindow);
+                mainWnd?.Close();
+            }
+        }
+        catch (Exception ex)
         {
-            var mainWnd = this.Get<Core.AppViewModel>().Windows.Find(p => p is MainWindow);
-            mainWnd?.Close();
+            logger.LogError(ex, "Handle player window destroying failed.");
         }
     }
 
     private async void OnPlayerPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        // async void 事件处理里任何未捕获异常都会直接终止进程。
+        // mpv 的 Position 事件在切源/关闭窗口时高频触发，极易与 Dispose 竞态，
+        // 这是“播放中卡死后自动退出”的另一条主要路径。
+        if (_isDisposed || Player is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await HandlePlayerPropertyChangedAsync(e);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Handle player property changed failed: {Property}", e.PropertyName);
+        }
+    }
+
+    private async Task HandlePlayerPropertyChangedAsync(PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(Player.Position))
         {
@@ -647,14 +746,26 @@ public sealed partial class PlayerViewModel
 
     private async void OnConnectorNewMediaRequest(object? sender, MediaSnapshot e)
     {
-        if (_snapshot == e)
+        if (_snapshot == e || _isDisposed)
         {
             return;
         }
 
-        await Client!.PauseAsync();
-        await Client!.StopAsync();
-        await InitializeAsync(e);
+        // 连播/切集路径：Client 在初始化早期可能为 null，旧代码用 ! 强解引用会直接崩。
+        try
+        {
+            if (Client is not null && !Client.IsDisposed)
+            {
+                await Client.PauseAsync();
+                await Client.StopAsync();
+            }
+
+            await InitializeAsync(e);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Switch to new media failed.");
+        }
     }
 
     private void OnConnectorPlaylistInitialized(object? sender, PlaylistInitializedEventArgs e)
@@ -688,6 +799,89 @@ public sealed partial class PlayerViewModel
             BackCommand.Execute(default);
             args.Handled = true;
         }
+    }
+
+    /// <summary>
+    /// 在播放器窗口的 XAML 根就绪后再挂接指针 / 键盘输入源.
+    /// ContentIsland 在窗口刚创建时为 null，直接取会抛空引用（Windows 10 上必现）。
+    /// </summary>
+    private void AttachWindowInputHandlers()
+    {
+        if (Window is null || _inputHandlersAttached)
+        {
+            return;
+        }
+
+        _ = AttachWindowInputHandlersAsync();
+    }
+
+    private async Task AttachWindowInputHandlersAsync()
+    {
+        // 等 ContentIsland 就绪，最多等约 2 秒，避免在窗口首帧之前挂输入源。
+        for (var i = 0; i < 20; i++)
+        {
+            if (Window is null || Window.IsDisposed || Window.IsClosed || _isDisposed)
+            {
+                return;
+            }
+
+            var contentIsland = Window.XamlRoot?.ContentIsland;
+            if (contentIsland is not null)
+            {
+                try
+                {
+                    var pointerSource = InputPointerSource.GetForIsland(contentIsland);
+                    if (pointerSource is not null)
+                    {
+                        pointerSource.PointerReleased += OnWindowPointerReleased;
+                        _pointerSource = pointerSource;
+                    }
+
+                    var keyboardSource = InputKeyboardSource.GetForIsland(contentIsland);
+                    if (keyboardSource is not null)
+                    {
+                        keyboardSource.KeyDown += OnWindowKeyDown;
+                        keyboardSource.KeyUp += OnWindowKeyUp;
+                        _keyboardSource = keyboardSource;
+                    }
+
+                    _inputHandlersAttached = true;
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex, "Failed to attach player window input handlers.");
+                }
+
+                return;
+            }
+
+            await Task.Delay(100);
+        }
+    }
+
+    private void DetachWindowInputHandlers()
+    {
+        try
+        {
+            if (_pointerSource is not null)
+            {
+                _pointerSource.PointerReleased -= OnWindowPointerReleased;
+                _pointerSource = null;
+            }
+
+            if (_keyboardSource is not null)
+            {
+                _keyboardSource.KeyDown -= OnWindowKeyDown;
+                _keyboardSource.KeyUp -= OnWindowKeyUp;
+                _keyboardSource = null;
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Detach input handlers failed: {ex.Message}");
+        }
+
+        _inputHandlersAttached = false;
     }
 
     private void OnWindowKeyDown(InputKeyboardSource sender, KeyEventArgs args)

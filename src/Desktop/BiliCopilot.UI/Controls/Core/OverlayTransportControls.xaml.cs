@@ -1,4 +1,4 @@
-﻿// Copyright (c) Bili Copilot. All rights reserved.
+// Copyright (c) Bili Copilot. All rights reserved.
 
 using BiliCopilot.UI.Toolkits;
 using BiliCopilot.UI.ViewModels.Core;
@@ -138,17 +138,31 @@ public sealed partial class OverlayTransportControls : PlayerControlBase
 
     private async void OnPlayPauseButtonClick(object sender, RoutedEventArgs e)
     {
-        if (ViewModel.Player.PlaybackState is MpvPlayerState.Playing)
+        // async void：任何未捕获异常都会直接终止进程。切集/关闭窗口时 mpv 客户端
+        // 可能已被释放，此时 PauseAsync 会抛 ObjectDisposedException。
+        try
         {
-            await ViewModel.Client!.PauseAsync();
+            if (ViewModel?.Player is null || ViewModel.Client is null)
+            {
+                return;
+            }
+
+            if (ViewModel.Player.PlaybackState is MpvPlayerState.Playing)
+            {
+                await ViewModel.Client.PauseAsync();
+            }
+            else if (ViewModel.Player.PlaybackState is MpvPlayerState.Paused)
+            {
+                await ViewModel.Client.ResumeAsync();
+            }
+            else if (ViewModel.Player.PlaybackState is MpvPlayerState.End)
+            {
+                await ViewModel.Player.ReplayAsync();
+            }
         }
-        else if (ViewModel.Player.PlaybackState is MpvPlayerState.Paused)
+        catch (Exception ex)
         {
-            await ViewModel.Client!.ResumeAsync();
-        }
-        else if (ViewModel.Player.PlaybackState is MpvPlayerState.End)
-        {
-            await ViewModel.Player.ReplayAsync();
+            System.Diagnostics.Debug.WriteLine($"Play/pause failed: {ex.Message}");
         }
     }
 
@@ -175,26 +189,33 @@ public sealed partial class OverlayTransportControls : PlayerControlBase
 
     private async void OnVolumeValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
     {
-        var newValue = e.NewValue;
-        if (ViewModel?.Client is null || ViewModel.Player?.IsPlaybackInitialized != true)
+        try
         {
-            return;
-        }
+            var newValue = e.NewValue;
+            if (ViewModel?.Client is null || ViewModel.Player?.IsPlaybackInitialized != true)
+            {
+                return;
+            }
 
-        if (_isFirstChangeVolume && (ViewModel.Player.Volume > 100 && newValue == 100))
+            if (_isFirstChangeVolume && (ViewModel.Player.Volume > 100 && newValue == 100))
+            {
+                await Task.Delay(400);
+                ViewModel.Player.RaisePropertyChanged(nameof(ViewModel.Player.Volume));
+                _isFirstChangeVolume = false;
+                return;
+            }
+
+            if (Math.Abs(newValue - ViewModel.Player.Volume) < 1)
+            {
+                return;
+            }
+
+            await ViewModel.ChangeVolumeAsync(newValue);
+        }
+        catch (Exception ex)
         {
-            await Task.Delay(400);
-            ViewModel.Player.RaisePropertyChanged(nameof(ViewModel.Player.Volume));
-            _isFirstChangeVolume = false;
-            return;
+            System.Diagnostics.Debug.WriteLine($"Change volume failed: {ex.Message}");
         }
-
-        if (Math.Abs(newValue - ViewModel.Player.Volume) < 1)
-        {
-            return;
-        }
-
-        await ViewModel.ChangeVolumeAsync(newValue);
     }
 
     private void OnSpeedValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
@@ -258,44 +279,72 @@ public sealed partial class OverlayTransportControls : PlayerControlBase
 
     private async void OnSpeedChangeTick(object? sender, object e)
     {
-        var lastSpeed = _speedChangeList.LastOrDefault();
-        _speedChangeList.Clear();
-        if (Math.Abs(lastSpeed - ViewModel.Player.PlaybackRate) > 0.1)
+        try
         {
-            await ViewModel.Client!.SetSpeedAsync(lastSpeed);
-            CheckSpeedButtonState();
-        }
+            var lastSpeed = _speedChangeList.LastOrDefault();
+            _speedChangeList.Clear();
+            if (ViewModel?.Player is null || ViewModel.Client is null)
+            {
+                return;
+            }
 
-        _speedChangeList.Clear();
-        _speedChangeTimer.Stop();
+            if (Math.Abs(lastSpeed - ViewModel.Player.PlaybackRate) > 0.1)
+            {
+                await ViewModel.Client.SetSpeedAsync(lastSpeed);
+                CheckSpeedButtonState();
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Speed change failed: {ex.Message}");
+        }
+        finally
+        {
+            _speedChangeList.Clear();
+            _speedChangeTimer.Stop();
+        }
     }
 
     private async void OnProgressChangeTick(object? sender, object e)
     {
-        var lastProgress = _progressChangeList.LastOrDefault();
-        _progressChangeList.Clear();
-        if (Math.Abs(lastProgress - ViewModel.Player.Position) >= 1.5)
+        try
         {
-            if (ViewModel.IsNextTipShown)
+            var lastProgress = _progressChangeList.LastOrDefault();
+            _progressChangeList.Clear();
+            if (ViewModel?.Player is null)
             {
-                ViewModel.HideNextTipCommand.Execute(default);
+                return;
             }
 
-            if (ViewModel.Player.PlaybackState is MpvPlayerState.End)
+            if (Math.Abs(lastProgress - ViewModel.Player.Position) >= 1.5)
             {
-                await ViewModel.Player.ReplayAsync(lastProgress);
-            }
-            else
-            {
-                await ViewModel.Client!.SetCurrentPositionAsync(lastProgress);
+                if (ViewModel.IsNextTipShown)
+                {
+                    ViewModel.HideNextTipCommand.Execute(default);
+                }
+
+                if (ViewModel.Player.PlaybackState is MpvPlayerState.End)
+                {
+                    await ViewModel.Player.ReplayAsync(lastProgress);
+                }
+                else if (ViewModel.Client is not null)
+                {
+                    await ViewModel.Client.SetCurrentPositionAsync(lastProgress);
+                }
             }
         }
-
-        _progressChangeList.Clear();
-        _progressChangeTimer.Stop();
-        ChangingTimeBlock.Text = string.Empty;
-        ChangingTimeBlock.Visibility = Visibility.Collapsed;
-        CommonPositionContainer.Visibility = Visibility.Visible;
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Seek failed: {ex.Message}");
+        }
+        finally
+        {
+            _progressChangeList.Clear();
+            _progressChangeTimer.Stop();
+            ChangingTimeBlock.Text = string.Empty;
+            ChangingTimeBlock.Visibility = Visibility.Collapsed;
+            CommonPositionContainer.Visibility = Visibility.Visible;
+        }
     }
 
     private void OnSubtitleFlyoutOpened(object sender, object e)
@@ -319,52 +368,71 @@ public sealed partial class OverlayTransportControls : PlayerControlBase
             return;
         }
 
-        await Task.Delay(300);
-        var speed = ViewModel.Player?.PlaybackRate ?? 0;
-        HalfSpeedButton.IsChecked = false;
-        DefaultSpeedButton.IsChecked = false;
-        OneTwoFiveSpeedButton.IsChecked = false;
-        OneHalfSpeedButton.IsChecked = false;
-        DoubleSpeedButton.IsChecked = false;
-        TripleSpeedButton.IsChecked = false;
-        if (Math.Abs(speed - 0.5) < 0.01)
+        try
         {
-            HalfSpeedButton.IsChecked = true;
+            await Task.Delay(300);
+            var speed = ViewModel.Player?.PlaybackRate ?? 0;
+            HalfSpeedButton.IsChecked = false;
+            DefaultSpeedButton.IsChecked = false;
+            OneTwoFiveSpeedButton.IsChecked = false;
+            OneHalfSpeedButton.IsChecked = false;
+            DoubleSpeedButton.IsChecked = false;
+            TripleSpeedButton.IsChecked = false;
+            if (Math.Abs(speed - 0.5) < 0.01)
+            {
+                HalfSpeedButton.IsChecked = true;
+            }
+            else if (Math.Abs(speed - 1) < 0.01)
+            {
+                DefaultSpeedButton.IsChecked = true;
+            }
+            else if (Math.Abs(speed - 1.25) < 0.01)
+            {
+                OneTwoFiveSpeedButton.IsChecked = true;
+            }
+            else if (Math.Abs(speed - 1.5) < 0.01)
+            {
+                OneHalfSpeedButton.IsChecked = true;
+            }
+            else if (Math.Abs(speed - 2) < 0.01)
+            {
+                DoubleSpeedButton.IsChecked = true;
+            }
+            else if (Math.Abs(speed - 3) < 0.01)
+            {
+                TripleSpeedButton.IsChecked = true;
+            }
         }
-        else if (Math.Abs(speed - 1) < 0.01)
+        catch (Exception ex)
         {
-            DefaultSpeedButton.IsChecked = true;
-        }
-        else if (Math.Abs(speed - 1.25) < 0.01)
-        {
-            OneTwoFiveSpeedButton.IsChecked = true;
-        }
-        else if (Math.Abs(speed - 1.5) < 0.01)
-        {
-            OneHalfSpeedButton.IsChecked = true;
-        }
-        else if (Math.Abs(speed - 2) < 0.01)
-        {
-            DoubleSpeedButton.IsChecked = true;
-        }
-        else if (Math.Abs(speed - 3) < 0.01)
-        {
-            TripleSpeedButton.IsChecked = true;
+            System.Diagnostics.Debug.WriteLine($"Check speed button state failed: {ex.Message}");
         }
     }
 
     private async void OnQuickSpeedButtonClick(object sender, RoutedEventArgs e)
     {
-        var speed = Convert.ToDouble((sender as FrameworkElement)?.Tag);
-        _speedChangeList.Clear();
-        _speedChangeTimer.Stop();
-        if (Math.Abs(speed - ViewModel.Player.PlaybackRate) > 0.1)
+        try
         {
-            await ViewModel.Client!.SetSpeedAsync(speed);
+            var speed = Convert.ToDouble((sender as FrameworkElement)?.Tag);
+            _speedChangeList.Clear();
+            _speedChangeTimer.Stop();
+            if (ViewModel?.Player is null || ViewModel.Client is null)
+            {
+                return;
+            }
+
+            if (Math.Abs(speed - ViewModel.Player.PlaybackRate) > 0.1)
+            {
+                await ViewModel.Client.SetSpeedAsync(speed);
+            }
+            else
+            {
+                CheckSpeedButtonState();
+            }
         }
-        else
+        catch (Exception ex)
         {
-            CheckSpeedButtonState();
+            System.Diagnostics.Debug.WriteLine($"Quick speed failed: {ex.Message}");
         }
     }
 

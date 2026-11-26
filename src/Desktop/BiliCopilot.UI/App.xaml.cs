@@ -1,4 +1,4 @@
-﻿// Copyright (c) Bili Copilot. All rights reserved.
+// Copyright (c) Bili Copilot. All rights reserved.
 
 using BiliCopilot.UI.Forms;
 using BiliCopilot.UI.Models;
@@ -34,9 +34,43 @@ public partial class App : Application
         InitializeComponent();
         _dispatcherQueue = DispatcherQueue.GetForCurrentThread();
         UnhandledException += OnUnhandledException;
+
+        // 补充两层兜底：
+        // 1) AppDomain 未处理异常：XAML 层捕获不到的后台线程崩溃，至少留下可诊断的日志；
+        // 2) 未观察的 Task 异常：旧代码里大量 async void / fire-and-forget，异常会被静默吞掉，
+        //    在 GC 时才冒出来，之前完全无法定位“播放中突然退出”。
+        AppDomain.CurrentDomain.UnhandledException += OnDomainUnhandledException;
+        TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
+
         _notificationManager = AppNotificationManager.Default;
         _notificationManager.NotificationInvoked += OnAppNotificationInvoked;
         _notificationManager.Register();
+    }
+
+    private static void OnDomainUnhandledException(object sender, System.UnhandledExceptionEventArgs e)
+    {
+        TryLogFatal(e.ExceptionObject as Exception, "Fatal unhandled exception. IsTerminating: {IsTerminating}", e.IsTerminating);
+    }
+
+    private static void OnUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)
+    {
+        TryLogFatal(e.Exception, "Unobserved task exception.");
+
+        // 标记为已观察，避免 .NET 在终结器线程上再次抛出导致进程退出。
+        e.SetObserved();
+    }
+
+    private static void TryLogFatal(Exception? exception, string template, params object[] args)
+    {
+        try
+        {
+            var logger = GlobalDependencies.Kernel.GetRequiredService<ILogger<App>>();
+            logger.Log(Microsoft.Extensions.Logging.LogLevel.Critical, exception, template, args);
+        }
+        catch
+        {
+            // 崩溃路径上不能再抛异常。
+        }
     }
 
     /// <summary>
@@ -119,15 +153,46 @@ public partial class App : Application
 
     private void OnUnhandledException(object sender, Microsoft.UI.Xaml.UnhandledExceptionEventArgs e)
     {
-        this.Get<ILogger<App>>().LogError(e.Exception, "Unhandled exception occurred.");
+        var logger = this.Get<ILogger<App>>();
+        logger.LogError(e.Exception, "Unhandled exception occurred.");
+
+        // 全局兜底：这些异常属于“可忽略的 UI 生命周期噪声”，标记已处理以避免进程直接退出。
+        // 之前 EmoteTextBlock 卸载空引用在一天内被抛出 7861 次，每次都会走一遍崩溃流程，
+        // 用户侧表现就是播放中卡住然后程序消失。
+        if (IsRecoverableException(e.Exception))
+        {
+            e.Handled = true;
+            return;
+        }
+
         e.Handled = true;
 
         // 一旦出现布局循环检测异常，就删除上次选中的功能页，然后重启应用.
-        if (e.Message.Contains("Layout cycle detected"))
+        if (e.Message?.Contains("Layout cycle detected", StringComparison.OrdinalIgnoreCase) == true)
         {
             SettingsToolkit.DeleteLocalSetting(Models.Constants.SettingNames.LastSelectedFeaturePage);
             this.Get<AppViewModel>().RestartCommand.Execute(default);
         }
+    }
+
+    private static bool IsRecoverableException(Exception? exception)
+    {
+        if (exception is null)
+        {
+            return true;
+        }
+
+        // 布局/卸载阶段的空引用与参数异常，基本都是控件生命周期竞态，不影响核心功能。
+        if (exception is NullReferenceException or ArgumentException or InvalidOperationException)
+        {
+            var stack = exception.StackTrace ?? string.Empty;
+            return stack.Contains("OnUnloaded", StringComparison.Ordinal)
+                || stack.Contains("OnControlUnloaded", StringComparison.Ordinal)
+                || stack.Contains("Layout", StringComparison.Ordinal)
+                || stack.Contains("Danmaku", StringComparison.Ordinal);
+        }
+
+        return false;
     }
 
     private void OnAppNotificationInvoked(AppNotificationManager sender, AppNotificationActivatedEventArgs args)

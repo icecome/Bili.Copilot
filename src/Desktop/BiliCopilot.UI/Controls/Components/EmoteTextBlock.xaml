@@ -34,7 +34,6 @@
         <ItemsRepeater
             x:Name="Gallery"
             Grid.Row="1"
-            x:Load="False"
             Visibility="Collapsed">
             <ItemsRepeater.ItemTemplate>
                 <DataTemplate x:DataType="appearance:BiliImage">

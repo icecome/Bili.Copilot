@@ -369,3 +369,7 @@ tools/Prompt.txt
 src/Desktop/BiliCopilot.UI/Assets/WheelScrollService.exe
 src/Desktop/BiliCopilot.UI/Assets/WheelScrollService.dll
 src/Desktop/BiliCopilot.UI/Assets/WheelScrollService.runtimeconfig.json
+
+# 本地 AI 记忆与构建产物（fork 维护用）
+.memsearch/
+src/_build/

@@ -1,4 +1,4 @@
-﻿// Copyright (c) Bili Copilot. All rights reserved.
+// Copyright (c) Bili Copilot. All rights reserved.
 
 using BiliCopilot.UI.Extensions;
 using BiliCopilot.UI.Resolvers;
@@ -193,10 +193,19 @@ internal static class GlobalDependencies
         }
 
         // Create a logger with current date.
+        // 限制单文件大小并保留有限数量：旧配置无限追加，单日日志曾涨到 1.3MB；
+        // 弹幕渲染库还会把每条失败单独写一行（单日最高 7091 行），长期运行会拖慢 IO。
         Log.Logger = new LoggerConfiguration()
-            .WriteTo.File(Path.Combine(loggerPath, $"log-{DateTimeOffset.Now:yyyy-MM-dd}.txt"))
+            .MinimumLevel.Information()
+            .Filter.ByExcluding(e =>
+                e.MessageTemplate.Text.Contains("RenderDanmakuItem", StringComparison.Ordinal))
+            .WriteTo.File(
+                Path.Combine(loggerPath, $"log-{DateTimeOffset.Now:yyyy-MM-dd}.txt"),
+                fileSizeLimitBytes: 16 * 1024 * 1024,
+                rollOnFileSizeLimit: true,
+                retainedFileCountLimit: 14,
+                shared: false)
             .CreateLogger();
-
         builder.Services.AddLogging(b => b.AddSerilog(dispose: true));
         return builder;
     }

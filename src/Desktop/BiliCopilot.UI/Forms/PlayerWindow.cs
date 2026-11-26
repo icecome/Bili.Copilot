@@ -1,4 +1,4 @@
-﻿using BiliCopilot.UI.Controls.Core;
+using BiliCopilot.UI.Controls.Core;
 using BiliCopilot.UI.Models.Constants;
 using BiliCopilot.UI.Toolkits;
 using CommunityToolkit.WinUI.Helpers;
@@ -35,15 +35,21 @@ public sealed partial class PlayerWindow : IAsyncDisposable
         _rootWindow.Destroying += OnWindowDestroying;
 
         _rootWindow.SetIcon("Assets/logo.ico");
-        _rootWindow.TitleBar.ExtendsContentIntoTitleBar = true;
-        _rootWindow.TitleBar.ButtonBackgroundColor = Colors.Transparent;
-        _rootWindow.TitleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
-        _rootWindow.TitleBar.ButtonHoverBackgroundColor = "#222222".ToColor();
-        _rootWindow.TitleBar.ButtonPressedBackgroundColor = "#111111".ToColor();
-        _rootWindow.TitleBar.ButtonForegroundColor = Colors.White;
-        _rootWindow.TitleBar.ButtonHoverForegroundColor = Colors.White;
-        _rootWindow.TitleBar.ButtonPressedForegroundColor = Colors.White;
-        _rootWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
+
+        // Windows 10 只部分支持标题栏自定义：颜色会被系统忽略，PreferredHeightOption
+        // 在 ExtendsContentIntoTitleBar 为 false 时设置会直接抛异常。这里统一走兼容层。
+        var titleBar = _rootWindow.TitleBar;
+        if (titleBar is not null)
+        {
+            WindowsCompatibility.TryExtendContentIntoTitleBar(titleBar);
+            WindowsCompatibility.TrySetTitleBarColors(
+                titleBar,
+                Colors.Transparent,
+                Colors.White,
+                "#222222".ToColor(),
+                "#111111".ToColor());
+            WindowsCompatibility.TrySetTallTitleBar(titleBar);
+        }
 
         _rootGrid = new CursorGrid();
         _xamlSource = new DesktopWindowXamlSource();
@@ -142,6 +148,26 @@ public sealed partial class PlayerWindow : IAsyncDisposable
     }
 
     /// <summary>
+    /// 释放播放器 UI 中持有的弹幕渲染器.
+    /// 窗口销毁时 DesktopWindowXamlSource 会直接拆掉子控件，子控件的 Unloaded 不一定触发，
+    /// 需要由外部在销毁前主动调用。
+    /// </summary>
+    public void CloseDanmakuPanel()
+    {
+        try
+        {
+            if (_rootGrid?.Children.FirstOrDefault() is PlayerOverlay overlay)
+            {
+                overlay.CloseDanmakuPanel();
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Close danmaku panel failed: {ex.Message}");
+        }
+    }
+
+    /// <summary>
     /// 设置标题栏按钮的可见性.
     /// </summary>
     /// <param name="isVisible"></param>
@@ -156,7 +182,13 @@ public sealed partial class PlayerWindow : IAsyncDisposable
     /// <summary>
     /// 关闭窗口.
     /// </summary>
-    public void Close() => _rootWindow.Destroy();
+    public void Close()
+    {
+        // 销毁窗口前先释放弹幕渲染器：DesktopWindowXamlSource 一拆，子控件不再收到 Unloaded，
+        // Win2D 渲染器和它的后台线程就再也回收不了（历史日志 392 次创建只关闭了 377 次）。
+        CloseDanmakuPanel();
+        _rootWindow.Destroy();
+    }
 
     /// <summary>
     /// 隱藏光标.
@@ -181,13 +213,7 @@ public sealed partial class PlayerWindow : IAsyncDisposable
 
             _enteringFullScreen = true;
             _enteringCompactOverlay = false;
-            _isPresenterChanging = true;
-            _rootWindow.SetPresenter(AppWindowPresenterKind.FullScreen);
-            _ = Task.Run(() =>
-            {
-                Task.Delay(500).Wait();
-                _isPresenterChanging = false;
-            });
+            ChangePresenter(AppWindowPresenterKind.FullScreen);
         }
     }
 
@@ -196,13 +222,7 @@ public sealed partial class PlayerWindow : IAsyncDisposable
         if (_rootWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen)
         {
             _enteringFullScreen = false;
-            _isPresenterChanging = true;
-            _rootWindow.SetPresenter(AppWindowPresenterKind.Overlapped);
-            _ = Task.Run(() =>
-            {
-                Task.Delay(500).Wait();
-                _isPresenterChanging = false;
-            });
+            ChangePresenter(AppWindowPresenterKind.Overlapped);
         }
     }
 
@@ -217,13 +237,7 @@ public sealed partial class PlayerWindow : IAsyncDisposable
 
             _enteringCompactOverlay = true;
             _enteringFullScreen = false;
-            _isPresenterChanging = true;
-            _rootWindow.SetPresenter(AppWindowPresenterKind.CompactOverlay);
-            _ = Task.Run(() =>
-            {
-                Task.Delay(500).Wait();
-                _isPresenterChanging = false;
-            });
+            ChangePresenter(AppWindowPresenterKind.CompactOverlay);
         }
     }
 
@@ -232,14 +246,44 @@ public sealed partial class PlayerWindow : IAsyncDisposable
         if (_rootWindow.Presenter.Kind == AppWindowPresenterKind.CompactOverlay)
         {
             _enteringCompactOverlay = false;
-            _isPresenterChanging = true;
-            _rootWindow.SetPresenter(AppWindowPresenterKind.Overlapped);
-            _ = Task.Run(() =>
-            {
-                Task.Delay(500).Wait();
-                _isPresenterChanging = false;
-            });
+            ChangePresenter(AppWindowPresenterKind.Overlapped);
         }
+    }
+
+    /// <summary>
+    /// 切换窗口展示模式.
+    /// 原实现用 Task.Run + Task.Delay(500).Wait() 阻塞线程池线程来复位状态标志，
+    /// 全屏/小窗频繁切换时会堆积阻塞线程，且标志复位存在竞态。
+    /// </summary>
+    private void ChangePresenter(AppWindowPresenterKind kind)
+    {
+        _isPresenterChanging = true;
+        try
+        {
+            _rootWindow.SetPresenter(kind);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Set presenter to {kind} failed: {ex.Message}");
+            _isPresenterChanging = false;
+            return;
+        }
+
+        _ = ResetPresenterChangingFlagAsync();
+    }
+
+    private async Task ResetPresenterChangingFlagAsync()
+    {
+        try
+        {
+            await Task.Delay(500).ConfigureAwait(false);
+        }
+        catch
+        {
+            // ignore
+        }
+
+        _isPresenterChanging = false;
     }
 
     /// <summary>
@@ -299,23 +343,31 @@ public sealed partial class PlayerWindow : IAsyncDisposable
 
     private async void OnInputActivationChanged(InputActivationListener sender, InputActivationListenerActivationChangedEventArgs args)
     {
-        // 延迟处理，避免打断正常的用户操作.
-        await Task.Delay(400);
-        if (IsClosed)
+        try
         {
-            return;
+            // 延迟处理，避免打断正常的用户操作.
+            await Task.Delay(400);
+            if (IsClosed || IsDisposed)
+            {
+                return;
+            }
+
+            if (sender.State != InputActivationState.Deactivated)
+            {
+                ResetFocus();
+            }
+
+            _activeChangedAction?.Invoke(sender.State == InputActivationState.Activated);
+
+            if (_rootWindow.Position.X < -10000 || _rootWindow.Position.Y < -10000)
+            {
+                MoveAndResize();
+            }
         }
-
-        if (sender.State != InputActivationState.Deactivated)
+        catch (Exception ex)
         {
-            ResetFocus();
-        }
-
-        _activeChangedAction?.Invoke(sender.State == InputActivationState.Activated);
-
-        if (_rootWindow.Position.X < -10000 || _rootWindow.Position.Y < -10000)
-        {
-            MoveAndResize();
+            // async void 里的异常会直接终结进程，这里必须自行兜住。
+            System.Diagnostics.Debug.WriteLine($"Handle input activation changed failed: {ex.Message}");
         }
     }
 
@@ -370,11 +422,25 @@ public sealed partial class PlayerWindow : IAsyncDisposable
     private void OnWindowDestroying(AppWindow sender, object args)
     {
         IsClosed = true;
-        _inputActivationListener.InputActivationChanged -= OnInputActivationChanged;
-        _rootWindow.Destroying -= OnWindowDestroying;
-        _rootWindow.Changed -= OnWindowChanged;
-        SaveCurrentWindowStats();
-        _inputActivationListener = default;
+        try
+        {
+            if (_inputActivationListener is not null)
+            {
+                _inputActivationListener.InputActivationChanged -= OnInputActivationChanged;
+            }
+
+            _rootWindow.Destroying -= OnWindowDestroying;
+            _rootWindow.Changed -= OnWindowChanged;
+            SaveCurrentWindowStats();
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Cleanup player window failed: {ex.Message}");
+        }
+        finally
+        {
+            _inputActivationListener = default;
+        }
     }
 
     internal void UpdateXamlSourcePosition()
@@ -476,23 +542,37 @@ public sealed partial class PlayerWindow : IAsyncDisposable
 
     private void SaveCurrentWindowStats()
     {
-        var isMaximized = PInvoke.IsZoomed(new HWND(Handle));
-        SettingsToolkit.WriteLocalSetting(SettingNames.IsPlayerWindowMaximized, (bool)isMaximized);
-
-        if (!isMaximized && !_enteringFullScreen && !_enteringCompactOverlay && _rootWindow.Presenter.Kind == AppWindowPresenterKind.Overlapped)
+        try
         {
-            var left = _rootWindow.Position.X;
-            var top = _rootWindow.Position.Y;
-            SettingsToolkit.WriteLocalSetting(SettingNames.PlayerWindowPositionLeft, left);
-            SettingsToolkit.WriteLocalSetting(SettingNames.PlayerWindowPositionTop, top);
-            var scaleFactor = _xamlSource.Content.XamlRoot.RasterizationScale;
-            var actualWidth = _rootWindow.Size.Width / scaleFactor;
-            var actualHeight = _rootWindow.Size.Height / scaleFactor;
-            if (actualHeight >= WindowMinHeight && actualWidth >= WindowMinWidth)
+            var isMaximized = PInvoke.IsZoomed(new HWND(Handle));
+            SettingsToolkit.WriteLocalSetting(SettingNames.IsPlayerWindowMaximized, (bool)isMaximized);
+
+            if (!isMaximized && !_enteringFullScreen && !_enteringCompactOverlay && _rootWindow.Presenter.Kind == AppWindowPresenterKind.Overlapped)
             {
-                SettingsToolkit.WriteLocalSetting(SettingNames.PlayerWindowHeight, actualHeight);
-                SettingsToolkit.WriteLocalSetting(SettingNames.PlayerWindowWidth, actualWidth);
+                var left = _rootWindow.Position.X;
+                var top = _rootWindow.Position.Y;
+                SettingsToolkit.WriteLocalSetting(SettingNames.PlayerWindowPositionLeft, left);
+                SettingsToolkit.WriteLocalSetting(SettingNames.PlayerWindowPositionTop, top);
+
+                // 窗口销毁过程中 XamlRoot 可能已被拆掉，旧代码直接解引用会 NRE。
+                var scaleFactor = _xamlSource?.Content?.XamlRoot?.RasterizationScale ?? 1d;
+                if (scaleFactor <= 0)
+                {
+                    scaleFactor = 1d;
+                }
+
+                var actualWidth = _rootWindow.Size.Width / scaleFactor;
+                var actualHeight = _rootWindow.Size.Height / scaleFactor;
+                if (actualHeight >= WindowMinHeight && actualWidth >= WindowMinWidth)
+                {
+                    SettingsToolkit.WriteLocalSetting(SettingNames.PlayerWindowHeight, actualHeight);
+                    SettingsToolkit.WriteLocalSetting(SettingNames.PlayerWindowWidth, actualWidth);
+                }
             }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Save player window stats failed: {ex.Message}");
         }
     }
 }

@@ -1,4 +1,4 @@
-﻿// Copyright (c) Bili Copilot. All rights reserved.
+// Copyright (c) Bili Copilot. All rights reserved.
 
 using BiliCopilot.UI.Controls.Core;
 using BiliCopilot.UI.Forms;
@@ -10,7 +10,6 @@ using BiliCopilot.UI.ViewModels.Items;
 using CommunityToolkit.Mvvm.Input;
 using Microsoft.Extensions.Logging;
 using Microsoft.UI.Dispatching;
-using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Richasy.WinUIKernel.Share.ViewModels;
 using WinUIEx;
@@ -25,7 +24,42 @@ public sealed partial class PlayerViewModel(DispatcherQueue queue, ILogger<Playe
     /// <inheritdoc/>
     public async ValueTask DisposeAsync()
     {
-        Danmaku.ClearAll();
+        // 关闭播放窗口时会从 OnWindowDestroying 与 PlayerViewModel.Close 两处进入，
+        // 旧代码没有重入保护，第二次 Dispose 会对已释放的 mpv 句柄再发命令，
+        // 表现为关闭窗口瞬间卡住/退出。这里做幂等 + 逐步兜底。
+        if (_isDisposed)
+        {
+            return;
+        }
+
+        _isDisposed = true;
+
+        DetachWindowInputHandlers();
+
+        // 先释放弹幕面板的 Win2D 渲染器，再销毁窗口：
+        // DesktopWindowXamlSource 被拆掉后子控件不会再收到 Unloaded，
+        // 旧实现因此每次播放都泄漏一个渲染器和一条后台线程。
+        if (Window?.IsDisposed == false && _uiElementSetted)
+        {
+            try
+            {
+                Window.CloseDanmakuPanel();
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Close danmaku panel failed: {ex.Message}");
+            }
+        }
+
+        try
+        {
+            Danmaku.ClearAll();
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Clear danmaku failed while disposing player.");
+        }
+
         _nativeMp?.Dispose();
         _nativeMp = null;
 
@@ -61,20 +95,41 @@ public sealed partial class PlayerViewModel(DispatcherQueue queue, ILogger<Playe
         {
             Client.ErrorOccurred -= OnClientErrorOccurred;
             Client.CacheStateChanged -= OnClientCacheStateChanged;
-            await Client.DisposeAsync();
+            try
+            {
+                await Client.DisposeAsync();
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Dispose mpv client failed.");
+            }
         }
 
         if (Player is not null)
         {
             Player.PropertyChanged -= OnPlayerPropertyChanged;
-            await Player.DisposeAsync();
+            try
+            {
+                await Player.DisposeAsync();
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Dispose mpv player failed.");
+            }
         }
 
         if (Window?.IsDisposed == false)
         {
             Window.SizeChanged -= OnWindowSizeChanged;
             Window.GetWindow().Destroying -= OnWindowDestroying;
-            await Window.DisposeAsync();
+            try
+            {
+                await Window.DisposeAsync();
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Dispose player window failed.");
+            }
         }
 
         this.Get<AppViewModel>().Players.Remove(this);
@@ -259,11 +314,11 @@ public sealed partial class PlayerViewModel(DispatcherQueue queue, ILogger<Playe
             Window.SetActiveAction(isActive => queue.TryEnqueue(DispatcherQueuePriority.Low, () => IsWindowDeactivated = !isActive));
             Window.GetWindow().Destroying += OnWindowDestroying;
             Window.SizeChanged += OnWindowSizeChanged;
-            var pointerSource = InputPointerSource.GetForIsland(Window.XamlRoot?.ContentIsland);
-            pointerSource.PointerReleased += OnWindowPointerReleased;
-            var keyboardSource = InputKeyboardSource.GetForIsland(Window.XamlRoot?.ContentIsland);
-            keyboardSource.KeyDown += OnWindowKeyDown;
-            keyboardSource.KeyUp += OnWindowKeyUp;
+
+            // ContentIsland 在窗口刚创建、尚未完成首次布局时可能为 null（Windows 10 上尤其常见），
+            // 旧代码直接调用 GetForIsland(null).PointerReleased 会抛 NullReferenceException，
+            // 表现为“打开播放窗口即闪退”。这里改为延迟到根元素就绪后再挂输入事件。
+            AttachWindowInputHandlers();
         }
 
         var hideMainWindowOnPlay = SettingsToolkit.ReadLocalSetting(SettingNames.HideMainWindowOnPlay, true);
@@ -325,7 +380,7 @@ public sealed partial class PlayerViewModel(DispatcherQueue queue, ILogger<Playe
 
     private async Task SelectSourceAsync(SourceItemViewModel source)
     {
-        if (source is null)
+        if (source is null || Player is null)
         {
             return;
         }
@@ -337,12 +392,21 @@ public sealed partial class PlayerViewModel(DispatcherQueue queue, ILogger<Playe
 
         var selected = Sources.FirstOrDefault(s => s.IsSelected);
         SelectedSource = selected;
-        _continuePosition = Player?.Position;
+        _continuePosition = Player.Position;
         if (_sourceResolver is VideoMediaSourceResolver videoResolver)
         {
             _snapshot.PreferQuality = selected.Data.Quality;
             videoResolver.ResetSnapshot(_snapshot);
-            await Player.ReplayAsync(Player.Position);
+
+            // 切换清晰度会重建解码链路，失败时必须留在原清晰度而不是让播放器停在空转状态。
+            try
+            {
+                await Player.ReplayAsync(Player.Position);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Replay with new source failed.");
+            }
         }
 
         await Task.CompletedTask;
