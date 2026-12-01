@@ -91,9 +91,15 @@ internal sealed partial class VideoMediaSourceResolver(IPlayerService playerServ
         const string userAgent = InternalHttpExtensions.VideoUserAgent;
         var headers = new Dictionary<string, string>
         {
-            { "Cookie", cookies },
             { "Referer", referer },
         };
+
+        // 空的 "Cookie: " 会被 CDN 视为非法请求并返回 403，未登录时不要写入该字段。
+        if (!string.IsNullOrWhiteSpace(cookies))
+        {
+            headers["Cookie"] = cookies;
+        }
+
         var options = new MpvPlayOptions
         {
             WindowHandle = WindowHandle,
@@ -102,6 +108,9 @@ internal sealed partial class VideoMediaSourceResolver(IPlayerService playerServ
             UserAgent = userAgent,
             HttpHeaders = headers,
             EnableCookies = true,
+
+            // 媒体地址已是直链，交给 ytdl 探测只会产生多余的子进程与错误日志。
+            EnableYtdl = false,
             MediaName = _snapshot.Video.Identifier.Title,
         };
 
