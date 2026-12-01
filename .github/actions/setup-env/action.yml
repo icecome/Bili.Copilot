@@ -100,6 +100,17 @@ runs:
             exit 1
         }
 
+        # libmpv-2.dll 以静态导入方式依赖 vulkan-1.dll（无 delay import 表），
+        # Windows 10 老机器 System32 可能缺失该 DLL，导致 LoadLibrary 报 0x8007007E。
+        # 该文件随仓库提供，这里只做存在性校验，避免构建出运行期无法加载的包。
+        $vulkanDll = Join-Path $mpvTargetDir "vulkan-1.dll"
+        if (Test-Path $vulkanDll) {
+            Write-Host "vulkan-1.dll present: $vulkanDll"
+        } else {
+            Write-Error "Missing $vulkanDll. libmpv-2.dll statically imports vulkan-1.dll and will fail to load without it."
+            exit 1
+        }
+
         # --- ffmpeg setup ---
         $ffmpegPattern = "ffmpeg-$mpvArch-git-*.7z"
         $ffmpegTargetDir = "src/Desktop/BiliCopilot.UI/Assets/ffmpeg/$platform"

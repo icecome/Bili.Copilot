@@ -385,3 +385,17 @@ src/_build/
 !/src/Desktop/BiliCopilot.UI/Assets/bbdown/arm64/BBDown.exe
 !/src/Desktop/BiliCopilot.UI/Assets/visor/x64/BiliCopilot.Visor.exe
 !/src/Desktop/BiliCopilot.UI/Assets/visor/arm64/BiliCopilot.Visor.exe
+
+# libmpv-2.dll 静态导入 vulkan-1.dll（无 delay import 表），
+# Windows 10 老机器 System32 可能没有该 DLL，导致 LoadLibrary 返回 0x8007007E。
+# 随包附带 Vulkan Loader，Windows 加载器会优先在 DLL 同目录查找。
+# 只放行 vulkan-1.dll，libmpv-2.dll 仍由 CI 现场下载，不入库。
+# 需先放行父目录链，git 才能看到目录内的单文件规则。
+!/src/Desktop/BiliCopilot.UI/Assets/libmpv/
+!/src/Desktop/BiliCopilot.UI/Assets/libmpv/x64/
+!/src/Desktop/BiliCopilot.UI/Assets/libmpv/arm64/
+!/src/Desktop/BiliCopilot.UI/Assets/libmpv/x64/vulkan-1.dll
+!/src/Desktop/BiliCopilot.UI/Assets/libmpv/arm64/vulkan-1.dll
+# libmpv-2.dll 体积大且由 CI 现场下载，显式排除。
+/src/Desktop/BiliCopilot.UI/Assets/libmpv/x64/libmpv-2.dll
+/src/Desktop/BiliCopilot.UI/Assets/libmpv/arm64/libmpv-2.dll
