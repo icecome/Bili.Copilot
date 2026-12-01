@@ -399,3 +399,8 @@ src/_build/
 # libmpv-2.dll 体积大且由 CI 现场下载，显式排除。
 /src/Desktop/BiliCopilot.UI/Assets/libmpv/x64/libmpv-2.dll
 /src/Desktop/BiliCopilot.UI/Assets/libmpv/arm64/libmpv-2.dll
+
+# 本地构建脚本与证书备份
+build-local.ps1
+*.pfx.expired.bak
+FinalPackages/
