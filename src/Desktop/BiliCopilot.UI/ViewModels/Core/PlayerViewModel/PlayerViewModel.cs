@@ -32,6 +32,14 @@ public sealed partial class PlayerViewModel(DispatcherQueue queue, ILogger<Playe
             return;
         }
 
+        // 先关闭当前代际的命令闸门，拿到“在途命令排空”Task 的代际快照。
+        // MpvClient.PauseAsync 会在 ThreadPool 线程调用本机的 mpv_set_property，
+        // 如果此时 DisposeAsync 把 mpv 句柄释放掉，本机层会直接访问非法内存，
+        // 触发 0xc0000005；这种 AccessViolation 无法被托管 try/catch 捕获，
+        // 进程会立刻崩掉，表现就是“播放中无预兆闪退”。
+        // 快照闸门之后即使发生重建 Client，也不会影响这里的等待与释放。
+        var clientGate = CloseCommandGate();
+
         _isDisposed = true;
 
         DetachWindowInputHandlers();
@@ -91,13 +99,25 @@ public sealed partial class PlayerViewModel(DispatcherQueue queue, ILogger<Playe
             Connector.PropertiesUpdated -= OnConnectorPropertiesUpdated;
         }
 
-        if (Client?.IsDisposed == false)
+        // 关键：必须先等在途命令全部返回，再释放 mpv 句柄。
+        // DisposeAsync 由 UI 线程调用且这里使用 await（不是阻塞式 Wait），UI 线程会让出，
+        // 在途命令的延续可以正常完成并关闭闸门；随后本方法继续在 UI 线程销毁窗口对象。
+#pragma warning disable VSTHRD003 // Drained 是本类 ClientGate 的代际快照 Task，生命周期受本类控制。
+        if (clientGate is not null)
         {
-            Client.ErrorOccurred -= OnClientErrorOccurred;
-            Client.CacheStateChanged -= OnClientCacheStateChanged;
+            await clientGate.Drained;
+        }
+#pragma warning restore VSTHRD003
+
+        // 释放的是闸门捕获的那个 Client 实例，而不是可能已被切源替换的字段值。
+        var client = clientGate?.Client ?? Client;
+        if (client?.IsDisposed == false)
+        {
+            client.ErrorOccurred -= OnClientErrorOccurred;
+            client.CacheStateChanged -= OnClientCacheStateChanged;
             try
             {
-                await Client.DisposeAsync();
+                await client.DisposeAsync();
             }
             catch (Exception ex)
             {
@@ -138,6 +158,12 @@ public sealed partial class PlayerViewModel(DispatcherQueue queue, ILogger<Playe
     [RelayCommand]
     internal async Task InitializeAsync(MediaSnapshot snapshot)
     {
+        // 已释放的 ViewModel 不应再初始化（窗口销毁与切源/通知存在竞态）。
+        if (_isDisposed)
+        {
+            return;
+        }
+
         _snapshot = snapshot;
         ErrorMessage = default;
         CacheSpeedText = default;
@@ -163,22 +189,21 @@ public sealed partial class PlayerViewModel(DispatcherQueue queue, ILogger<Playe
         RequestHideNextTip?.Invoke(this, EventArgs.Empty);
         if (Client != null)
         {
-            try
-            {
-                await Client.PauseAsync();
-                await Client.StopAsync();
-            }
-            catch
-            {
-            }
+            await RunClientCommandAsync(c => c.PauseAsync(), "Pause before reinitialize", suppressError: true);
+            await RunClientCommandAsync(c => c.StopAsync(), "Stop before reinitialize", suppressError: true);
         }
 
         await InitializeInternalAsync();
+        if (_isDisposed)
+        {
+            return;
+        }
+
         if (Connector != null)
         {
             System.Diagnostics.Debug.WriteLine($"Player initialized with connector: {Connector.GetType().Name}");
             await Connector.InitializeAsync(_snapshot, default);
-            if (Window.IsClosed)
+            if (_isDisposed || Window.IsClosed)
             {
                 return;
             }
@@ -401,7 +426,7 @@ public sealed partial class PlayerViewModel(DispatcherQueue queue, ILogger<Playe
             // 切换清晰度会重建解码链路，失败时必须留在原清晰度而不是让播放器停在空转状态。
             try
             {
-                await Player.ReplayAsync(Player.Position);
+                await RunPlayerReplayAsync(Player.Position);
             }
             catch (Exception ex)
             {

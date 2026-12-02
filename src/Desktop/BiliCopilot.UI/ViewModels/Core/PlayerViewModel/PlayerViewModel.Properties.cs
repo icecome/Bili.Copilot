@@ -48,6 +48,12 @@ public sealed partial class PlayerViewModel
     private InputPointerSource? _pointerSource;
     private InputKeyboardSource? _keyboardSource;
 
+    // mpv 客户端命令闸门：防止 Dispose 与在途 SetProperty 竞态造成 0xc0000005 本机崩溃。
+    // 每个 Client 实例绑定一个独立闸门（代际），切源时旧命令只会落在旧闸门上，
+    // 不会错误地放行到新 Client。
+    private readonly object _clientGateSync = new();
+    private ClientGate? _currentClientGate;
+
     public event EventHandler<string> WarningOccurred;
     public event EventHandler ChapterInitialized;
     public event EventHandler<double> ProgressChanged;
@@ -255,4 +261,69 @@ public sealed partial class PlayerViewModel
     public ObservableCollection<ChapterItemViewModel> Chapters { get; } = [];
 
     public ObservableCollection<SystemFont> Fonts { get; } = [];
+
+    /// <summary>
+    /// 单个 mpv 客户端实例对应的命令闸门（代际）.
+    /// 命令进入闸门时捕获的是闸门对象本身，而不是可变的全局字段，
+    /// 因此切源/重建 Client 时旧命令只会落在旧闸门上，不会与新 Client 交叉。
+    /// </summary>
+    private sealed class ClientGate(MpvClient client)
+    {
+        private readonly object _sync = new();
+        private bool _closed;
+        private int _inFlight;
+        private readonly TaskCompletionSource _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public MpvClient Client { get; } = client;
+
+        // VSTHRD003 是针对跨上下文等待的通用告警；此 Task 由本闸门创建并用
+        // RunContinuationsAsynchronously，生命周期完全受本闸门控制。
+#pragma warning disable VSTHRD003
+        public Task Drained => _drained.Task;
+#pragma warning restore VSTHRD003
+
+        public bool TryEnter()
+        {
+            lock (_sync)
+            {
+                if (_closed)
+                {
+                    return false;
+                }
+
+                _inFlight++;
+                return true;
+            }
+        }
+
+        public void Exit()
+        {
+            TaskCompletionSource? drained = null;
+            lock (_sync)
+            {
+                _inFlight--;
+                if (_closed && _inFlight == 0)
+                {
+                    drained = _drained;
+                }
+            }
+
+            drained?.TrySetResult();
+        }
+
+        public void Close()
+        {
+            TaskCompletionSource? drained = null;
+            lock (_sync)
+            {
+                _closed = true;
+                if (_inFlight == 0)
+                {
+                    drained = _drained;
+                }
+            }
+
+            drained?.TrySetResult();
+        }
+    }
 }

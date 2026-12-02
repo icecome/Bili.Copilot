@@ -1,4 +1,4 @@
-﻿// Copyright (c) Bili Copilot. All rights reserved.
+// Copyright (c) Bili Copilot. All rights reserved.
 
 using BiliCopilot.UI.Models.Constants;
 using BiliCopilot.UI.Toolkits;
@@ -227,6 +227,19 @@ public sealed partial class PlayerInteractivePanel : PlayerControlBase
 
     private async void OnTapTimerTick(object? sender, object? e)
     {
+        // async void：托管异常必须就地兜住，否则会终结进程。
+        try
+        {
+            await HandleTapTimerTickAsync();
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Handle tap failed: {ex.Message}");
+        }
+    }
+
+    private async Task HandleTapTimerTickAsync()
+    {
         _tapTimer.Stop();
         if (ViewModel.Client is null)
         {
@@ -240,11 +253,11 @@ public sealed partial class PlayerInteractivePanel : PlayerControlBase
                 var state = ViewModel.Player.PlaybackState;
                 if (state == Richasy.MpvKernel.Core.Enums.MpvPlayerState.Playing)
                 {
-                    await ViewModel.Client.PauseAsync();
+                    await ViewModel.RunClientCommandAsync(c => c.PauseAsync(), "Pause (tap)");
                 }
                 else if (state == Richasy.MpvKernel.Core.Enums.MpvPlayerState.Paused)
                 {
-                    await ViewModel.Client.ResumeAsync();
+                    await ViewModel.RunClientCommandAsync(c => c.ResumeAsync(), "Resume (tap)");
                 }
             }
             else if (_isLeftButton)
@@ -270,6 +283,18 @@ public sealed partial class PlayerInteractivePanel : PlayerControlBase
 
     private async void HandleManipulationUpdate(double deltaX, double deltaY)
     {
+        try
+        {
+            await HandleManipulationUpdateAsync(deltaX, deltaY);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Handle manipulation update failed: {ex.Message}");
+        }
+    }
+
+    private async Task HandleManipulationUpdateAsync(double deltaX, double deltaY)
+    {
         switch (_interactiveArea)
         {
             case InteractiveArea.Main:
@@ -278,7 +303,7 @@ public sealed partial class PlayerInteractivePanel : PlayerControlBase
                     {
                         if (ViewModel.Player.PlaybackState == Richasy.MpvKernel.Core.Enums.MpvPlayerState.Playing)
                         {
-                            await ViewModel.Client!.PauseAsync();
+                            await ViewModel.RunClientCommandAsync(c => c.PauseAsync(), "Pause (manipulation)");
                         }
 
                         var newPos = GetNewPosition();
@@ -306,7 +331,7 @@ public sealed partial class PlayerInteractivePanel : PlayerControlBase
                             var newVolume = Math.Max(0, Math.Min(ViewModel.MaxVolume, currentVolume + volumeChange));
                             ViewModel.LastVolumeChangingTime = DateTimeOffset.Now;
                             ViewModel.IsVolumeChanging = true;
-                            await ViewModel.Client!.SetVolumeAsync(newVolume);
+                            await ViewModel.RunClientCommandAsync(c => c.SetVolumeAsync(newVolume), "Set volume (manipulation)");
                         });
                     }
                 }
@@ -319,20 +344,29 @@ public sealed partial class PlayerInteractivePanel : PlayerControlBase
 
     private async void HandleManipulationCompleted()
     {
-        if (_interactiveArea == InteractiveArea.Main && Math.Abs(_totalDeltaX) > 10)
+        try
         {
-            var newPos = GetNewPosition();
-            if (newPos.HasValue)
+            if (_interactiveArea == InteractiveArea.Main && Math.Abs(_totalDeltaX) > 10)
             {
-                await ViewModel.Client!.SetCurrentPositionAsync(newPos.Value);
-                await ViewModel.Client.ResumeAsync();
+                var newPos = GetNewPosition();
+                if (newPos.HasValue)
+                {
+                    await ViewModel.RunClientCommandAsync(c => c.SetCurrentPositionAsync(newPos.Value), "Seek (manipulation)");
+                    await ViewModel.RunClientCommandAsync(c => c.ResumeAsync(), "Resume (manipulation)");
+                }
             }
         }
-
-        _startPoint = new(0, 0);
-        _totalDeltaX = 0;
-        _interactiveArea = InteractiveArea.None;
-        _isManipulating = false;
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"Handle manipulation completed failed: {ex.Message}");
+        }
+        finally
+        {
+            _startPoint = new(0, 0);
+            _totalDeltaX = 0;
+            _interactiveArea = InteractiveArea.None;
+            _isManipulating = false;
+        }
     }
 
     private double? GetNewPosition()

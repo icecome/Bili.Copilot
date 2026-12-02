@@ -88,14 +88,25 @@ public sealed partial class PlayerViewModel
                 UseConfig = false,
                 LoadScripts = true,
             };
-            Client = await MpvClient.CreateAsync(mpvPath, options, logger: logger);
+            var newClient = await MpvClient.CreateAsync(mpvPath, options, logger: logger);
+
+            // CreateAsync 期间窗口可能已被销毁（切源与关闭竞态）。
+            // 此时不能再启用新客户端，否则会泄漏一个无人释放的 mpv 实例。
+            if (_isDisposed)
+            {
+                await newClient.DisposeAsync();
+                return;
+            }
+
+            Client = newClient;
+            ResetCommandGate(Client);
             Client.ErrorOccurred += OnClientErrorOccurred;
             Client.CacheStateChanged += OnClientCacheStateChanged;
             SetSubtitleDelaySecondsCommand.Execute(SubtitleDelaySeconds);
 
             await ApplyDecodeOptionsAsync(decodeType);
 
-            await Client.SetMuteAsync(IsMute);
+            await RunClientCommandAsync(c => c.SetMuteAsync(IsMute), "SetMute");
 
             if (!string.IsNullOrEmpty(configPath))
             {
@@ -114,7 +125,7 @@ public sealed partial class PlayerViewModel
                     }
                 }
 
-                await Client.SetConfigFileAsync(configPath);
+                await RunClientCommandAsync(c => c.SetConfigFileAsync(configPath), "SetConfigFile");
             }
             else
             {
@@ -124,26 +135,26 @@ public sealed partial class PlayerViewModel
                 {
                     if (preferAudioChannelLayout == AudioChannelLayoutType.Custom)
                     {
-                        await Client.SetAudioChannelLayoutAsync(AudioChannelLayoutType.Custom, ["7.1", "5.1", "stereo"]);
+                        await RunClientCommandAsync(c => c.SetAudioChannelLayoutAsync(AudioChannelLayoutType.Custom, ["7.1", "5.1", "stereo"]), "SetAudioChannelLayout");
                     }
                     else
                     {
-                        await Client.SetAudioChannelLayoutAsync(preferAudioChannelLayout);
+                        await RunClientCommandAsync(c => c.SetAudioChannelLayoutAsync(preferAudioChannelLayout), "SetAudioChannelLayout");
                     }
                 }
 
                 var cacheSize = SettingsToolkit.ReadLocalSetting(SettingNames.MaxCacheSize, 300d);
                 var cacheSeconds = SettingsToolkit.ReadLocalSetting(SettingNames.MaxCacheSeconds, 360d);
                 var backCacheSize = SettingsToolkit.ReadLocalSetting(SettingNames.MaxBackCacheSize, 0d);
-                await Client.SetDemuxerMaxBytesAsync($"{Convert.ToInt32(cacheSize)}MiB");
-                await Client.SetDemuxerReadheadSecondsAsync(Convert.ToInt32(cacheSeconds));
+                await RunClientCommandAsync(c => c.SetDemuxerMaxBytesAsync($"{Convert.ToInt32(cacheSize)}MiB"), "SetDemuxerMaxBytes");
+                await RunClientCommandAsync(c => c.SetDemuxerReadheadSecondsAsync(Convert.ToInt32(cacheSeconds)), "SetDemuxerReadheadSeconds");
                 if (Convert.ToInt32(backCacheSize) > 0)
                 {
-                    await Client.SetDemuxerMaxBackBytesAsync($"{Convert.ToInt32(backCacheSize)}MiB");
+                    await RunClientCommandAsync(c => c.SetDemuxerMaxBackBytesAsync($"{Convert.ToInt32(backCacheSize)}MiB"), "SetDemuxerMaxBackBytes");
                 }
 
                 var useCacheOnDisk = SettingsToolkit.ReadLocalSetting(SettingNames.CacheOnDisk, false);
-                await Client.SetCacheOnDiskAsync(useCacheOnDisk);
+                await RunClientCommandAsync(c => c.SetCacheOnDiskAsync(useCacheOnDisk), "SetCacheOnDisk");
                 if (useCacheOnDisk)
                 {
                     var cacheDir = SettingsToolkit.ReadLocalSetting(SettingNames.CacheDir, string.Empty);
@@ -151,7 +162,7 @@ public sealed partial class PlayerViewModel
                     {
                         try
                         {
-                            await Client.SetCacheDirAsync(cacheDir);
+                            await RunClientCommandAsync(c => c.SetCacheDirAsync(cacheDir), "SetCacheDir");
                         }
                         catch
                         {
@@ -162,26 +173,26 @@ public sealed partial class PlayerViewModel
                 var profile = SettingsToolkit.ReadLocalSetting(SettingNames.MpvBuiltInProfile, MpvBuiltInProfile.HighQuality);
                 if (profile != MpvBuiltInProfile.HighQuality)
                 {
-                    await Client.SetLoadAutoProfilesAsync(true);
-                    await Client.SetBuiltInProfileAsync(profile.ToString().ToLowerInvariant());
+                    await RunClientCommandAsync(c => c.SetLoadAutoProfilesAsync(true), "SetLoadAutoProfiles");
+                    await RunClientCommandAsync(c => c.SetBuiltInProfileAsync(profile.ToString().ToLowerInvariant()), "SetBuiltInProfile");
                 }
 
                 var hrSeek = SettingsToolkit.ReadLocalSetting(SettingNames.HrSeek, HrSeekType.Default);
-                await Client.SetHrSeekAsync(hrSeek);
+                await RunClientCommandAsync(c => c.SetHrSeekAsync(hrSeek), "SetHrSeek");
 
                 MaxVolume = SettingsToolkit.ReadLocalSetting(SettingNames.MaxVolume, 100d);
-                await Client.SetMaxVolumeAsync(Convert.ToInt32(MaxVolume));
+                await RunClientCommandAsync(c => c.SetMaxVolumeAsync(Convert.ToInt32(MaxVolume)), "SetMaxVolume");
 
                 var audioExclusive = SettingsToolkit.ReadLocalSetting(SettingNames.AudioExclusiveEnabled, false);
-                await Client.SetAudioExclusiveAsync(audioExclusive);
+                await RunClientCommandAsync(c => c.SetAudioExclusiveAsync(audioExclusive), "SetAudioExclusive");
             }
 
             var logLevel = SettingsToolkit.ReadLocalSetting(SettingNames.MpvLogLevel, MpvLogLevel.Warn);
-            await Client.SetLogLevelAsync(logLevel);
-            await Client.UseIdleAsync(true);
-            await Client.UseKeepOpenAsync(true);
-            await Client.SetTlsVerifyAsync(false);
-            await Client.SetAutoCreatePlaylistAsync(AutoCreatePlaylistKind.No);
+            await RunClientCommandAsync(c => c.SetLogLevelAsync(logLevel), "SetLogLevel");
+            await RunClientCommandAsync(c => c.UseIdleAsync(true), "UseIdle");
+            await RunClientCommandAsync(c => c.UseKeepOpenAsync(true), "UseKeepOpen");
+            await RunClientCommandAsync(c => c.SetTlsVerifyAsync(false), "SetTlsVerify");
+            await RunClientCommandAsync(c => c.SetAutoCreatePlaylistAsync(AutoCreatePlaylistKind.No), "SetAutoCreatePlaylist");
         }
 
         if (_rightKeyLongPressTimer == null)
@@ -296,7 +307,7 @@ public sealed partial class PlayerViewModel
             _isBroken = true;
             try
             {
-                await Player.ReplayAsync();
+                await RunPlayerReplayAsync();
             }
             catch (Exception ex)
             {
@@ -340,6 +351,178 @@ public sealed partial class PlayerViewModel
     }
 
     /// <summary>
+    /// 在闸门保护下向 mpv 客户端发送命令.
+    /// MpvClient 的内部方法会在 ThreadPool 线程调用本机 mpv_set_property，若此时
+    /// DisposeAsync 释放了 mpv 句柄，本机层会发生 0xc0000005 访问冲突，
+    /// 该异常无法被托管代码捕获，进程直接退出。命令进入时捕获当前 Client 的闸门（代际），
+    /// Dispose 关闭同一个闸门并等待在途命令退出后才释放句柄。
+    /// </summary>
+    internal async Task RunClientCommandAsync(Func<MpvClient, Task> command, string? commandName = null, bool suppressError = false, bool throwOnError = false)
+    {
+        var gate = TryEnterCommandGate();
+        if (gate is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var client = gate.Client;
+            if (client.IsDisposed)
+            {
+                return;
+            }
+
+            try
+            {
+                await command(client);
+            }
+            catch (Exception ex) when (suppressError)
+            {
+                // 部分命令（如切换源前的 Pause/Stop）失败无需打扰用户。
+                logger.LogDebug(ex, "mpv command {Command} failed before disposal.", commandName);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "mpv command {Command} failed.", commandName);
+                // 解码配置等场景依赖异常触发回退逻辑，这里有选择地重新抛出。
+                // 重新抛出发生在 gate.Exit() 之前，finally 仍会执行，不影响闸门排空。
+                if (throwOnError)
+                {
+                    throw;
+                }
+            }
+        }
+        finally
+        {
+            gate.Exit();
+        }
+    }
+
+    /// <summary>
+    /// 在闸门保护下向 mpv 客户端发送有返回值的命令.
+    /// </summary>
+    internal async Task<T?> RunClientCommandAsync<T>(Func<MpvClient, Task<T>> command, string? commandName = null)
+    {
+        var gate = TryEnterCommandGate();
+        if (gate is null)
+        {
+            return default;
+        }
+
+        try
+        {
+            var client = gate.Client;
+            if (client.IsDisposed)
+            {
+                return default;
+            }
+
+            try
+            {
+                return await command(client);
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "mpv command {Command} failed.", commandName);
+                return default;
+            }
+        }
+        finally
+        {
+            gate.Exit();
+        }
+    }
+
+    /// <summary>
+    /// 在闸门保护下执行 Player 级操作（如 ReplayAsync）.
+    /// 经 IL 反汇编确认 MpvPlayer.ReplayAsync 内部会调用 MpvClient.PlayAsync / ResumeAsync
+    /// 直接操作 mpv 句柄。若不与 Dispose 同步，同样会产生与直接命令相同的 0xc0000005。
+    /// 这里复用客户端闸门：整个 Player 操作期间 in-flight 计数不为 0，
+    /// Dispose 会等待此操作（含其内部 Client 调用）完成后才释放句柄。
+    /// </summary>
+    internal async Task RunPlayerCommandAsync(Func<Task> command, string? commandName = null, bool throwOnError = false)
+    {
+        var gate = TryEnterCommandGate();
+        if (gate is null)
+        {
+            return;
+        }
+
+        try
+        {
+            if (gate.Client.IsDisposed)
+            {
+                return;
+            }
+
+            try
+            {
+                await command();
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "player command {Command} failed.", commandName);
+                if (throwOnError)
+                {
+                    throw;
+                }
+            }
+        }
+        finally
+        {
+            gate.Exit();
+        }
+    }
+
+    /// <summary>
+    /// 在闸门保护下重播当前媒体.
+    /// </summary>
+    internal Task RunPlayerReplayAsync(double? position = null)
+        => RunPlayerCommandAsync(() => Player.ReplayAsync(position), "Replay", throwOnError: true);
+
+    /// <summary>
+    /// 原子地捕获当前闸门并进入；返回 null 表示客户端已释放或闸门已关闭。
+    /// </summary>
+    private ClientGate? TryEnterCommandGate()
+    {
+        ClientGate? gate;
+        lock (_clientGateSync)
+        {
+            gate = _currentClientGate;
+        }
+
+        return gate is not null && gate.TryEnter() ? gate : null;
+    }
+
+    /// <summary>
+    /// 新建 Client 时创建新的代际闸门；旧闸门若仍有在途命令，由旧的 Dispose 流程负责。
+    /// </summary>
+    private void ResetCommandGate(MpvClient client)
+    {
+        lock (_clientGateSync)
+        {
+            _currentClientGate = new ClientGate(client);
+        }
+    }
+
+    /// <summary>
+    /// 关闭当前闸门，返回该闸门（代际快照，不受后续 Reset 影响）。
+    /// </summary>
+    private ClientGate? CloseCommandGate()
+    {
+        ClientGate? gate;
+        lock (_clientGateSync)
+        {
+            gate = _currentClientGate;
+            _currentClientGate = null;
+        }
+
+        gate?.Close();
+        return gate;
+    }
+
+    /// <summary>
     /// 应用解码配置，并对 Windows 10 做降级.
     /// Windows 10 上 gpu-next / d3d12va / vulkan 组合在部分老驱动上会直接让渲染线程崩溃，
     /// 表现为“播放几秒卡死，然后进程退出”，这里按系统版本做保守选择。
@@ -368,38 +551,40 @@ public sealed partial class PlayerViewModel
         {
             switch (decodeType)
             {
+                // 解码配置命令抛错时必须让外层 catch 触发软件解码回退，
+                // 因此这些调用显式传 throwOnError: true（默认 false 的行为不变）。
                 case PreferDecodeType.Auto:
-                    await Client.SetVideoOutputAsync(VideoOutputType.GpuNext);
-                    await Client.SetGpuApiAsync(GpuApiType.D3D11);
-                    await Client.SetGpuContextAsync(GpuContextType.Auto);
-                    await Client.SetHardwareDecodeAsync(HardwareDecodeType.Auto);
+                    await RunClientCommandAsync(c => c.SetVideoOutputAsync(VideoOutputType.GpuNext), "SetVideoOutput", throwOnError: true);
+                    await RunClientCommandAsync(c => c.SetGpuApiAsync(GpuApiType.D3D11), "SetGpuApi", throwOnError: true);
+                    await RunClientCommandAsync(c => c.SetGpuContextAsync(GpuContextType.Auto), "SetGpuContext", throwOnError: true);
+                    await RunClientCommandAsync(c => c.SetHardwareDecodeAsync(HardwareDecodeType.Auto), "SetHardwareDecode", throwOnError: true);
                     break;
                 case PreferDecodeType.D3D11:
-                    await Client.SetVideoOutputAsync(VideoOutputType.GpuNext);
-                    await Client.SetGpuApiAsync(GpuApiType.D3D11);
-                    await Client.SetGpuContextAsync(GpuContextType.D3D11);
-                    await Client.SetHardwareDecodeAsync(HardwareDecodeType.D3D11va);
+                    await RunClientCommandAsync(c => c.SetVideoOutputAsync(VideoOutputType.GpuNext), "SetVideoOutput", throwOnError: true);
+                    await RunClientCommandAsync(c => c.SetGpuApiAsync(GpuApiType.D3D11), "SetGpuApi", throwOnError: true);
+                    await RunClientCommandAsync(c => c.SetGpuContextAsync(GpuContextType.D3D11), "SetGpuContext", throwOnError: true);
+                    await RunClientCommandAsync(c => c.SetHardwareDecodeAsync(HardwareDecodeType.D3D11va), "SetHardwareDecode", throwOnError: true);
                     break;
                 case PreferDecodeType.D3D12:
-                    await Client.SetVideoOutputAsync(VideoOutputType.GpuNext);
-                    await Client.SetGpuApiAsync(GpuApiType.D3D11);
-                    await Client.SetGpuContextAsync(GpuContextType.D3D11);
-                    await Client.SetHardwareDecodeAsync(HardwareDecodeType.D3D12vaCopy);
+                    await RunClientCommandAsync(c => c.SetVideoOutputAsync(VideoOutputType.GpuNext), "SetVideoOutput", throwOnError: true);
+                    await RunClientCommandAsync(c => c.SetGpuApiAsync(GpuApiType.D3D11), "SetGpuApi", throwOnError: true);
+                    await RunClientCommandAsync(c => c.SetGpuContextAsync(GpuContextType.D3D11), "SetGpuContext", throwOnError: true);
+                    await RunClientCommandAsync(c => c.SetHardwareDecodeAsync(HardwareDecodeType.D3D12vaCopy), "SetHardwareDecode", throwOnError: true);
                     break;
                 case PreferDecodeType.NVDEC:
-                    await Client.SetVideoOutputAsync(VideoOutputType.GpuNext);
-                    await Client.SetGpuApiAsync(GpuApiType.D3D11);
-                    await Client.SetGpuContextAsync(GpuContextType.D3D11);
-                    await Client.SetHardwareDecodeAsync(HardwareDecodeType.Nvdec);
+                    await RunClientCommandAsync(c => c.SetVideoOutputAsync(VideoOutputType.GpuNext), "SetVideoOutput", throwOnError: true);
+                    await RunClientCommandAsync(c => c.SetGpuApiAsync(GpuApiType.D3D11), "SetGpuApi", throwOnError: true);
+                    await RunClientCommandAsync(c => c.SetGpuContextAsync(GpuContextType.D3D11), "SetGpuContext", throwOnError: true);
+                    await RunClientCommandAsync(c => c.SetHardwareDecodeAsync(HardwareDecodeType.Nvdec), "SetHardwareDecode", throwOnError: true);
                     break;
                 case PreferDecodeType.Vulkan:
-                    await Client.SetVideoOutputAsync(VideoOutputType.GpuNext);
-                    await Client.SetGpuApiAsync(GpuApiType.Vulkan);
-                    await Client.SetGpuContextAsync(GpuContextType.WindowsVulkan);
-                    await Client.SetHardwareDecodeAsync(HardwareDecodeType.Vulkan);
+                    await RunClientCommandAsync(c => c.SetVideoOutputAsync(VideoOutputType.GpuNext), "SetVideoOutput", throwOnError: true);
+                    await RunClientCommandAsync(c => c.SetGpuApiAsync(GpuApiType.Vulkan), "SetGpuApi", throwOnError: true);
+                    await RunClientCommandAsync(c => c.SetGpuContextAsync(GpuContextType.WindowsVulkan), "SetGpuContext", throwOnError: true);
+                    await RunClientCommandAsync(c => c.SetHardwareDecodeAsync(HardwareDecodeType.Vulkan), "SetHardwareDecode", throwOnError: true);
                     break;
                 case PreferDecodeType.Software:
-                    await Client.SetHardwareDecodeAsync(HardwareDecodeType.None);
+                    await RunClientCommandAsync(c => c.SetHardwareDecodeAsync(HardwareDecodeType.None), "SetHardwareDecode", throwOnError: true);
                     break;
                 case PreferDecodeType.Custom:
                 default:
@@ -412,7 +597,7 @@ public sealed partial class PlayerViewModel
             logger.LogWarning(ex, "Apply decode options failed, fallback to software decode.");
             try
             {
-                await Client.SetHardwareDecodeAsync(HardwareDecodeType.None);
+                await RunClientCommandAsync(c => c.SetHardwareDecodeAsync(HardwareDecodeType.None), "SetHardwareDecode");
             }
             catch (Exception inner)
             {
@@ -431,11 +616,11 @@ public sealed partial class PlayerViewModel
         var currentWindowPresenter = Window!.GetWindow().Presenter.Kind;
         if (currentWindowPresenter == AppWindowPresenterKind.FullScreen)
         {
-            await Client!.SetFullScreenStateAsync(true);
+            await RunClientCommandAsync(c => c.SetFullScreenStateAsync(true), "SetFullScreenState");
         }
         else if (currentWindowPresenter == AppWindowPresenterKind.CompactOverlay)
         {
-            await Client!.SetCompactOverlayStateAsync(true);
+            await RunClientCommandAsync(c => c.SetCompactOverlayStateAsync(true), "SetCompactOverlayState");
         }
     }
 
@@ -583,7 +768,7 @@ public sealed partial class PlayerViewModel
                     IsHoldingSpeedChanging = false;
                     if (Math.Abs(_lastSpeed - Player.PlaybackRate) > 0.01)
                     {
-                        await Client!.SetSpeedAsync(_lastSpeed);
+                        await RunClientCommandAsync(c => c.SetSpeedAsync(_lastSpeed), "Restore speed at end");
                     }
 
                     if (_isTlsFailed)
@@ -688,18 +873,18 @@ public sealed partial class PlayerViewModel
             ChangeSubtitleFontSizeCommand.Execute(Math.Max(1, subtitleFontSize));
             if (_continuePosition > 0)
             {
-                await Client!.SetCurrentPositionAsync(_continuePosition!.Value);
+                await RunClientCommandAsync(c => c.SetCurrentPositionAsync(_continuePosition!.Value), "Restore continue position");
                 _continuePosition = null;
             }
 
             // 强制关闭可能开启的统计信息覆盖层.
-            await Client!.SendKeyPressAsync("ESC");
+            await RunClientCommandAsync(c => c.SendKeyPressAsync("ESC"), "Send ESC");
             IsStatsOverlayShown = false;
 
             // Make sure playing.
             if (Player.PlaybackState != MpvPlayerState.Playing)
             {
-                await Client!.ResumeAsync();
+                await RunClientCommandAsync(c => c.ResumeAsync(), "Resume after playback init");
             }
 
             await VerifyChaptersAsync();
@@ -754,11 +939,8 @@ public sealed partial class PlayerViewModel
         // 连播/切集路径：Client 在初始化早期可能为 null，旧代码用 ! 强解引用会直接崩。
         try
         {
-            if (Client is not null && !Client.IsDisposed)
-            {
-                await Client.PauseAsync();
-                await Client.StopAsync();
-            }
+            await RunClientCommandAsync(c => c.PauseAsync(), "Pause on new media request", suppressError: true);
+            await RunClientCommandAsync(c => c.StopAsync(), "Stop on new media request", suppressError: true);
 
             await InitializeAsync(e);
         }
@@ -906,6 +1088,20 @@ public sealed partial class PlayerViewModel
 
     private async void OnWindowKeyUp(InputKeyboardSource sender, KeyEventArgs args)
     {
+        // async void：这里直接调用 mpv 命令，若与 Dispose 竞态发生本机崩溃前，
+        // 至少要确保托管异常不会终结进程；真正的本机竞态由命令闸门消除。
+        try
+        {
+            await HandleWindowKeyUpAsync(args);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Handle player key up failed: {Key}", args?.VirtualKey);
+        }
+    }
+
+    private async Task HandleWindowKeyUpAsync(KeyEventArgs args)
+    {
         if (IsPopupVisible || IsExtraPanelVisible)
         {
             return;
@@ -931,7 +1127,9 @@ public sealed partial class PlayerViewModel
                 Windows.System.VirtualKey.Number4 or
                 Windows.System.VirtualKey.Number5)
             {
-                await Client!.SendKeyPressAsync(args.VirtualKey.ToString().Replace("Number", string.Empty, StringComparison.Ordinal).ToLowerInvariant());
+                await RunClientCommandAsync(
+                    c => c.SendKeyPressAsync(args.VirtualKey.ToString().Replace("Number", string.Empty, StringComparison.Ordinal).ToLowerInvariant()),
+                    "Send key press");
                 return;
             }
         }
@@ -946,7 +1144,7 @@ public sealed partial class PlayerViewModel
             if (_isRightKeyTripleSpeed)
             {
                 _isRightKeyTripleSpeed = false;
-                await Client!.SetSpeedAsync(_lastSpeed);
+                await RunClientCommandAsync(c => c.SetSpeedAsync(_lastSpeed), "Restore speed");
                 LastSpeedChangingTime = DateTimeOffset.Now;
                 IsSpeedChanging = true;
             }
@@ -1040,18 +1238,22 @@ public sealed partial class PlayerViewModel
             return;
         }
 
-        var chapters = await Client.GetChaptersAsync();
-        if (chapters.IsSuccess && Chapters.Count == 0 && chapters.Value.Count > 1)
+        var chapters = await RunClientCommandAsync(c => c.GetChaptersAsync(), "GetChapters");
+        // 闸门关闭、客户端已释放或命令失败时返回 default（Result<T> 是引用类型，值为 null），
+        // 直接访问 chapters.IsSuccess 会抛 NullReferenceException，这里先判空。
+        if (chapters is null || !chapters.IsSuccess || Chapters.Count != 0 || chapters.Value.Count <= 1)
         {
-            var index = 0;
-            foreach (var chapter in chapters.Value)
-            {
-                Chapters.Add(new ChapterItemViewModel(index, chapter.Title, chapter.Time));
-                index++;
-            }
-
-            ChapterInitialized?.Invoke(this, EventArgs.Empty);
+            return;
         }
+
+        var index = 0;
+        foreach (var chapter in chapters.Value)
+        {
+            Chapters.Add(new ChapterItemViewModel(index, chapter.Title, chapter.Time));
+            index++;
+        }
+
+        ChapterInitialized?.Invoke(this, EventArgs.Empty);
     }
 
     private async Task LoadSourcesAsync()
@@ -1171,7 +1373,7 @@ public sealed partial class PlayerViewModel
             return;
         }
 
-        await Client!.SetExternalSubtitleTrackAsync(vm._srtFilePath);
+        await RunClientCommandAsync(c => c.SetExternalSubtitleTrackAsync(vm._srtFilePath), "SetExternalSubtitleTrack");
     }
 
     private async Task DeselectSubtitleAsync(SubtitleItemViewModel vm)
@@ -1181,7 +1383,7 @@ public sealed partial class PlayerViewModel
             item.IsSelected = false;
         }
 
-        await Client!.SetSubtitleTrackAsync(default);
+        await RunClientCommandAsync(c => c.SetSubtitleTrackAsync(default), "SetSubtitleTrack");
     }
 
     private static string[] FindAnime4KShaders(Anime4KMode mode)

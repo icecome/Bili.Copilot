@@ -149,15 +149,15 @@ public sealed partial class OverlayTransportControls : PlayerControlBase
 
             if (ViewModel.Player.PlaybackState is MpvPlayerState.Playing)
             {
-                await ViewModel.Client.PauseAsync();
+                await ViewModel.RunClientCommandAsync(c => c.PauseAsync(), "Pause (transport control)");
             }
             else if (ViewModel.Player.PlaybackState is MpvPlayerState.Paused)
             {
-                await ViewModel.Client.ResumeAsync();
+                await ViewModel.RunClientCommandAsync(c => c.ResumeAsync(), "Resume (transport control)");
             }
             else if (ViewModel.Player.PlaybackState is MpvPlayerState.End)
             {
-                await ViewModel.Player.ReplayAsync();
+                await ViewModel.RunPlayerReplayAsync();
             }
         }
         catch (Exception ex)
@@ -290,7 +290,7 @@ public sealed partial class OverlayTransportControls : PlayerControlBase
 
             if (Math.Abs(lastSpeed - ViewModel.Player.PlaybackRate) > 0.1)
             {
-                await ViewModel.Client.SetSpeedAsync(lastSpeed);
+                await ViewModel.RunClientCommandAsync(c => c.SetSpeedAsync(lastSpeed), "Restore speed (transport control)");
                 CheckSpeedButtonState();
             }
         }
@@ -325,11 +325,11 @@ public sealed partial class OverlayTransportControls : PlayerControlBase
 
                 if (ViewModel.Player.PlaybackState is MpvPlayerState.End)
                 {
-                    await ViewModel.Player.ReplayAsync(lastProgress);
+                    await ViewModel.RunPlayerReplayAsync(lastProgress);
                 }
                 else if (ViewModel.Client is not null)
                 {
-                    await ViewModel.Client.SetCurrentPositionAsync(lastProgress);
+                    await ViewModel.RunClientCommandAsync(c => c.SetCurrentPositionAsync(lastProgress), "Seek (transport control)");
                 }
             }
         }
@@ -423,7 +423,7 @@ public sealed partial class OverlayTransportControls : PlayerControlBase
 
             if (Math.Abs(speed - ViewModel.Player.PlaybackRate) > 0.1)
             {
-                await ViewModel.Client.SetSpeedAsync(speed);
+                await ViewModel.RunClientCommandAsync(c => c.SetSpeedAsync(speed), "Set speed (transport control)");
             }
             else
             {

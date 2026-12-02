@@ -1,4 +1,4 @@
-﻿// Copyright (c) Bili Copilot. All rights reserved.
+// Copyright (c) Bili Copilot. All rights reserved.
 
 using BiliCopilot.UI.Controls.Danmaku;
 using BiliCopilot.UI.Models.Constants;
@@ -49,7 +49,7 @@ public sealed partial class PlayerViewModel
 
         if (Math.Abs(newVolume - Player.Volume) >= 1)
         {
-            await Client!.SetVolumeAsync(newVolume);
+            await RunClientCommandAsync(c => c.SetVolumeAsync(newVolume), "SetVolume");
         }
     }
 
@@ -68,7 +68,7 @@ public sealed partial class PlayerViewModel
 
         if (Math.Abs(newVolume - Player.Volume) >= 1)
         {
-            await Client!.SetVolumeAsync(newVolume);
+            await RunClientCommandAsync(c => c.SetVolumeAsync(newVolume), "SetVolume");
         }
     }
 
@@ -85,7 +85,7 @@ public sealed partial class PlayerViewModel
         {
             IsSpeedChanging = true;
             LastSpeedChangingTime = DateTimeOffset.Now;
-            await Client!.SetSpeedAsync(newSpeed);
+            await RunClientCommandAsync(c => c.SetSpeedAsync(newSpeed), "SetSpeed");
         }
     }
 
@@ -102,7 +102,7 @@ public sealed partial class PlayerViewModel
         {
             IsSpeedChanging = true;
             LastSpeedChangingTime = DateTimeOffset.Now;
-            await Client!.SetSpeedAsync(newSpeed);
+            await RunClientCommandAsync(c => c.SetSpeedAsync(newSpeed), "SetSpeed");
         }
     }
 
@@ -135,11 +135,11 @@ public sealed partial class PlayerViewModel
 
         if (Player.IsFullScreen)
         {
-            await Client!.SetFullScreenStateAsync(false);
+            await RunClientCommandAsync(c => c.SetFullScreenStateAsync(false), "SetFullScreenState");
         }
         else if (Player.IsCompactOverlay)
         {
-            await Client!.SetCompactOverlayStateAsync(false);
+            await RunClientCommandAsync(c => c.SetCompactOverlayStateAsync(false), "SetCompactOverlayState");
         }
     }
 
@@ -172,7 +172,7 @@ public sealed partial class PlayerViewModel
             return;
         }
 
-        await Client!.SetCurrentPositionAsync(position);
+        await RunClientCommandAsync(c => c.SetCurrentPositionAsync(position), "SetCurrentPosition");
     }
 
     /// <summary>
@@ -192,7 +192,7 @@ public sealed partial class PlayerViewModel
 
         if (Math.Abs(Player.Volume - volume) >= 1)
         {
-            await Client!.SetVolumeAsync(volume);
+            await RunClientCommandAsync(c => c.SetVolumeAsync(volume), "SetVolume");
         }
     }
 
@@ -206,15 +206,15 @@ public sealed partial class PlayerViewModel
 
         if (Player.PlaybackState == MpvPlayerState.Playing)
         {
-            await Client!.PauseAsync();
+            await RunClientCommandAsync(c => c.PauseAsync(), "Pause");
         }
         else if (Player.IsStopped)
         {
-            await Player.ReplayAsync();
+            await RunPlayerReplayAsync();
         }
         else
         {
-            await Client!.ResumeAsync();
+            await RunClientCommandAsync(c => c.ResumeAsync(), "Resume");
         }
     }
 
@@ -227,7 +227,7 @@ public sealed partial class PlayerViewModel
         }
 
         IsExtraPanelVisible = false;
-        await Client!.SetFullScreenStateAsync(!Player.IsFullScreen);
+        await RunClientCommandAsync(c => c.SetFullScreenStateAsync(!Player.IsFullScreen), "SetFullScreenState");
     }
 
     [RelayCommand]
@@ -239,14 +239,14 @@ public sealed partial class PlayerViewModel
         }
 
         IsExtraPanelVisible = false;
-        await Client!.SetCompactOverlayStateAsync(!Player.IsCompactOverlay);
+        await RunClientCommandAsync(c => c.SetCompactOverlayStateAsync(!Player.IsCompactOverlay), "SetCompactOverlayState");
     }
 
     [RelayCommand]
     private async Task PlayNextAsync()
     {
-        await Client!.PauseAsync();
-        await Client!.StopAsync();
+        await RunClientCommandAsync(c => c.PauseAsync(), "Pause");
+        await RunClientCommandAsync(c => c.StopAsync(), "Stop");
         await Task.Delay(500);
         if (IsConnecting || (DateTimeOffset.Now - _lastPlayNextOrPrevTime) < TimeSpan.FromSeconds(1))
         {
@@ -260,8 +260,8 @@ public sealed partial class PlayerViewModel
     [RelayCommand]
     private async Task PlayPreviousAsync()
     {
-        await Client!.PauseAsync();
-        await Client!.StopAsync();
+        await RunClientCommandAsync(c => c.PauseAsync(), "Pause");
+        await RunClientCommandAsync(c => c.StopAsync(), "Stop");
         await Task.Delay(500);
         if (IsConnecting || (DateTimeOffset.Now - _lastPlayNextOrPrevTime) < TimeSpan.FromSeconds(1))
         {
@@ -282,7 +282,7 @@ public sealed partial class PlayerViewModel
 
         _lastSpeed = Player.PlaybackRate;
         IsHoldingSpeedChanging = true;
-        await Client!.SetSpeedAsync(SettingsToolkit.ReadLocalSetting(Models.Constants.SettingNames.TempPlaybackRate, 3d));
+        await RunClientCommandAsync(c => c.SetSpeedAsync(SettingsToolkit.ReadLocalSetting(Models.Constants.SettingNames.TempPlaybackRate, 3d)), "SetSpeed");
         LastSpeedChangingTime = DateTimeOffset.Now;
         IsSpeedChanging = true;
         _tripleTimer!.Start();
@@ -300,7 +300,7 @@ public sealed partial class PlayerViewModel
         _tripleTimer!.Stop();
         if (Math.Abs(_lastSpeed - Player.PlaybackRate) > 0.01)
         {
-            await Client!.SetSpeedAsync(_lastSpeed);
+            await RunClientCommandAsync(c => c.SetSpeedAsync(_lastSpeed), "SetSpeed");
         }
     }
 
@@ -310,7 +310,7 @@ public sealed partial class PlayerViewModel
         if (Client != null && Player != null)
         {
             SubtitlePosition = IsVerticalScreen ? _verticalSubtitlePosition : _horizontalSubtitlePosition;
-            await Client.SetSubtitlePositionAsync(Convert.ToInt32(SubtitlePosition));
+            await RunClientCommandAsync(c => c.SetSubtitlePositionAsync(Convert.ToInt32(SubtitlePosition)), "SetSubtitlePosition");
         }
     }
 
@@ -329,7 +329,7 @@ public sealed partial class PlayerViewModel
             }
 
             SubtitlePosition = position;
-            await Client.SetSubtitlePositionAsync(Convert.ToInt32(position));
+            await RunClientCommandAsync(c => c.SetSubtitlePositionAsync(Convert.ToInt32(position)), "SetSubtitlePosition");
         }
     }
 
@@ -363,7 +363,7 @@ public sealed partial class PlayerViewModel
         {
             SubtitleFontSize = fontSize;
             SettingsToolkit.WriteLocalSetting(Models.Constants.SettingNames.SubtitleFontSize, fontSize);
-            await Client.SetSubtitleFontSizeAsync(Convert.ToInt32(fontSize));
+            await RunClientCommandAsync(c => c.SetSubtitleFontSizeAsync(Convert.ToInt32(fontSize)), "SetSubtitleFontSize");
         }
     }
 
@@ -374,7 +374,7 @@ public sealed partial class PlayerViewModel
         {
             SubtitleFontFamily = font;
             SettingsToolkit.WriteLocalSetting(Models.Constants.SettingNames.SubtitleFontFamily, font);
-            await Client.SetSubtitleFontFamilyAsync(font);
+            await RunClientCommandAsync(c => c.SetSubtitleFontFamilyAsync(font), "SetSubtitleFontFamily");
         }
     }
 
@@ -392,7 +392,7 @@ public sealed partial class PlayerViewModel
             return;
         }
 
-        await Client!.SetCurrentPositionAsync(lastSelectedChapter.Position);
+        await RunClientCommandAsync(c => c.SetCurrentPositionAsync(lastSelectedChapter.Position), "SetCurrentPosition");
     }
 
     [RelayCommand]
@@ -409,7 +409,7 @@ public sealed partial class PlayerViewModel
             return;
         }
 
-        await Client!.SetCurrentPositionAsync(nextSelectedChapter.Position);
+        await RunClientCommandAsync(c => c.SetCurrentPositionAsync(nextSelectedChapter.Position), "SetCurrentPosition");
     }
 
     [RelayCommand]
@@ -422,7 +422,7 @@ public sealed partial class PlayerViewModel
 
         try
         {
-            await Client!.SendKeyPressAsync(key);
+            await RunClientCommandAsync(c => c.SendKeyPressAsync(key), "SendKeyPress");
         }
         catch (Exception ex)
         {
@@ -440,7 +440,7 @@ public sealed partial class PlayerViewModel
 
         try
         {
-            await Client!.ToggleStatsOverlayAsync();
+            await RunClientCommandAsync(c => c.ToggleStatsOverlayAsync(), "ToggleStatsOverlay");
             IsStatsOverlayShown = !IsStatsOverlayShown;
         }
         catch (Exception ex)
@@ -459,7 +459,7 @@ public sealed partial class PlayerViewModel
 
         try
         {
-            await Client!.SetSubtitleDelaySecondsAsync(seconds);
+            await RunClientCommandAsync(c => c.SetSubtitleDelaySecondsAsync(seconds), "SetSubtitleDelaySeconds");
             SubtitleDelaySeconds = seconds;
         }
         catch (Exception ex)
@@ -481,7 +481,7 @@ public sealed partial class PlayerViewModel
         }
         else
         {
-            await Client!.SetSubtitleTrackAsync(default);
+            await RunClientCommandAsync(c => c.SetSubtitleTrackAsync(default), "SetSubtitleTrack");
         }
     }
 
@@ -496,7 +496,7 @@ public sealed partial class PlayerViewModel
         UsingPanscan = !UsingPanscan;
         try
         {
-            await Client!.SetPanscanAsync(v);
+            await RunClientCommandAsync(c => c.SetPanscanAsync(v), "SetPanscan");
         }
         catch (Exception ex)
         {
@@ -513,7 +513,7 @@ public sealed partial class PlayerViewModel
         }
 
         IsMute = !IsMute;
-        await Client.SetMuteAsync(IsMute);
+        await RunClientCommandAsync(c => c.SetMuteAsync(IsMute), "SetMute");
     }
 
     [RelayCommand]
@@ -557,7 +557,7 @@ public sealed partial class PlayerViewModel
             }
 
             var path = Path.Combine(customScreenshotFolderPath, fileName);
-            await Client!.TakeScreenshotAsync(path);
+            await RunClientCommandAsync(c => c.TakeScreenshotAsync(path), "TakeScreenshot");
             if (File.Exists(path))
             {
                 var action = SettingsToolkit.ReadLocalSetting(SettingNames.ScreenshotAction, ScreenshotAction.Open);
@@ -597,7 +597,7 @@ public sealed partial class PlayerViewModel
 
         try
         {
-            await Client.PauseAsync();
+            await RunClientCommandAsync(c => c.PauseAsync(), "Pause");
             var dialog = new DanmakuSendDialog(DanmakuSend, () => IsPopupVisible = true)
             {
                 XamlRoot = Window!.XamlRoot,
@@ -620,7 +620,7 @@ public sealed partial class PlayerViewModel
         }
 
         IsPopupVisible = false;
-        await Client.ResumeAsync();
+        await RunClientCommandAsync(c => c.ResumeAsync(), "Resume");
     }
 
     [RelayCommand]
@@ -634,7 +634,7 @@ public sealed partial class PlayerViewModel
         try
         {
             Anime4KMode = mode;
-            await Client!.SetShadersAsync(GetCombinedShaders());
+            await RunClientCommandAsync(c => c.SetShadersAsync(GetCombinedShaders()), "SetShaders");
             CheckClearShaderEnabled();
         }
         catch (Exception ex)
@@ -654,7 +654,7 @@ public sealed partial class PlayerViewModel
         try
         {
             ArtCNNMode = mode;
-            await Client!.SetShadersAsync(GetCombinedShaders());
+            await RunClientCommandAsync(c => c.SetShadersAsync(GetCombinedShaders()), "SetShaders");
             CheckClearShaderEnabled();
         }
         catch (Exception ex)
@@ -674,7 +674,7 @@ public sealed partial class PlayerViewModel
         try
         {
             Nnedi3Mode = mode;
-            await Client!.SetShadersAsync(GetCombinedShaders());
+            await RunClientCommandAsync(c => c.SetShadersAsync(GetCombinedShaders()), "SetShaders");
             CheckClearShaderEnabled();
         }
         catch (Exception ex)
@@ -694,7 +694,7 @@ public sealed partial class PlayerViewModel
         try
         {
             RavuMode = mode;
-            await Client!.SetShadersAsync(GetCombinedShaders());
+            await RunClientCommandAsync(c => c.SetShadersAsync(GetCombinedShaders()), "SetShaders");
             CheckClearShaderEnabled();
         }
         catch (Exception ex)
@@ -716,37 +716,37 @@ public sealed partial class PlayerViewModel
             VsrScale = scale;
             if (scale == VsrScale.None)
             {
-                await Client!.SetNvidiaVsrAsync(false);
+                await RunClientCommandAsync(c => c.SetNvidiaVsrAsync(false), "SetNvidiaVsr");
                 // Restore the GPU context and hardware decode settings.
                 var decodeType = SettingsToolkit.ReadLocalSetting(SettingNames.PreferDecode, PreferDecodeType.Auto);
                 if (decodeType == PreferDecodeType.Auto)
                 {
-                    await Client.SetGpuContextAsync(GpuContextType.Auto);
-                    await Client.SetHardwareDecodeAsync(HardwareDecodeType.Auto);
+                    await RunClientCommandAsync(c => c.SetGpuContextAsync(GpuContextType.Auto), "SetGpuContext");
+                    await RunClientCommandAsync(c => c.SetHardwareDecodeAsync(HardwareDecodeType.Auto), "SetHardwareDecode");
                 }
                 else if (decodeType == PreferDecodeType.D3D11)
                 {
-                    await Client.SetGpuContextAsync(GpuContextType.D3D11);
-                    await Client.SetHardwareDecodeAsync(HardwareDecodeType.D3D11va);
+                    await RunClientCommandAsync(c => c.SetGpuContextAsync(GpuContextType.D3D11), "SetGpuContext");
+                    await RunClientCommandAsync(c => c.SetHardwareDecodeAsync(HardwareDecodeType.D3D11va), "SetHardwareDecode");
                 }
                 else if (decodeType == PreferDecodeType.D3D12)
                 {
-                    await Client.SetGpuContextAsync(GpuContextType.D3D11);
-                    await Client.SetHardwareDecodeAsync(HardwareDecodeType.D3D12vaCopy);
+                    await RunClientCommandAsync(c => c.SetGpuContextAsync(GpuContextType.D3D11), "SetGpuContext");
+                    await RunClientCommandAsync(c => c.SetHardwareDecodeAsync(HardwareDecodeType.D3D12vaCopy), "SetHardwareDecode");
                 }
                 else if (decodeType == PreferDecodeType.NVDEC)
                 {
-                    await Client.SetGpuContextAsync(GpuContextType.D3D11);
-                    await Client.SetHardwareDecodeAsync(HardwareDecodeType.Nvdec);
+                    await RunClientCommandAsync(c => c.SetGpuContextAsync(GpuContextType.D3D11), "SetGpuContext");
+                    await RunClientCommandAsync(c => c.SetHardwareDecodeAsync(HardwareDecodeType.Nvdec), "SetHardwareDecode");
                 }
                 else if (decodeType == PreferDecodeType.Vulkan)
                 {
-                    await Client.SetGpuContextAsync(GpuContextType.WindowsVulkan);
-                    await Client.SetHardwareDecodeAsync(HardwareDecodeType.Vulkan);
+                    await RunClientCommandAsync(c => c.SetGpuContextAsync(GpuContextType.WindowsVulkan), "SetGpuContext");
+                    await RunClientCommandAsync(c => c.SetHardwareDecodeAsync(HardwareDecodeType.Vulkan), "SetHardwareDecode");
                 }
                 else if (decodeType == PreferDecodeType.Software)
                 {
-                    await Client.SetHardwareDecodeAsync(HardwareDecodeType.None);
+                    await RunClientCommandAsync(c => c.SetHardwareDecodeAsync(HardwareDecodeType.None), "SetHardwareDecode");
                 }
             }
             else
@@ -761,9 +761,9 @@ public sealed partial class PlayerViewModel
                 };
 
                 // Ensure the GPU context and hardware decode are set correctly.
-                await Client!.SetGpuContextAsync(GpuContextType.D3D11);
-                await Client!.SetHardwareDecodeAsync(HardwareDecodeType.D3D11va);
-                await Client!.SetNvidiaVsrAsync(true, scaleNumber);
+                await RunClientCommandAsync(c => c.SetGpuContextAsync(GpuContextType.D3D11), "SetGpuContext");
+                await RunClientCommandAsync(c => c.SetHardwareDecodeAsync(HardwareDecodeType.D3D11va), "SetHardwareDecode");
+                await RunClientCommandAsync(c => c.SetNvidiaVsrAsync(true, scaleNumber), "SetNvidiaVsr");
             }
         }
         catch (Exception ex)
@@ -782,7 +782,7 @@ public sealed partial class PlayerViewModel
 
         try
         {
-            await Client!.SetShadersAsync(Array.Empty<string>());
+            await RunClientCommandAsync(c => c.SetShadersAsync(Array.Empty<string>()), "SetShaders");
             Anime4KMode = Anime4KMode.None;
             ArtCNNMode = ArtCNNMode.None;
             Nnedi3Mode = Nnedi3Mode.None;
